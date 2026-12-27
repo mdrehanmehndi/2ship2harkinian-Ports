@@ -13,7 +13,7 @@ overhaul::OverhaulRenderer gRenderer;
 
 OverhaulConfig gConfig = {
     sizeof(OverhaulConfig),
-    1, /* enabled: ON when Zone 0x65 pack is staged */
+    1, /* enabled: ON strictly for manifest-listed active scene/rooms (zero overhead elsewhere!) */
     1, /* strip_lighting */
     1, /* strip_fog */
     1, /* strip_shade */
@@ -28,7 +28,7 @@ OverhaulStats gStats = {
     sizeof(OverhaulStats),
     0, 0, 0, 0, 0, -1, 0, 0,
     0.0f, 0.0f, 0.0f, 0.0f,
-    "unknown", "unknown", "Overhaul v1.0 Zone 1 ready",
+    "unknown", "unknown", "Overhaul v1.1 zero-overhead passthrough ready",
     { 0 }
 };
 
@@ -54,11 +54,13 @@ int PluginInit(const OverhaulHostAPI* host) {
                              gStats.gles_renderer, sizeof(gStats.gles_renderer),
                              &gStats.gles_has_float_fbo, &gStats.gles_has_timer_query);
     }
-    gRenderer.SetHost(gHost);
+    gRenderer.SetHost(gHost); // loads overhaul_manifest.json ONCE — zero per-frame disk I/O!
     gRenderer.mEnabled = (gConfig.enabled != 0 && gConfig.safe_disabled == 0);
     gRenderer.mQualityPreset = gConfig.quality_preset;
+    gRenderer.mProfilerEnabled = false; // enable on demand only; avoids timer-query driver overhead
     if (gHost->log_message) {
-        gHost->log_message(OVERHAUL_LOG_INFO, "MMOverhaul", "MMOverhaul v1.0 (cgltf+ASTC-KTX2+HDR+AgX+MMCD+3LayerFog) loaded");
+        gHost->log_message(OVERHAUL_LOG_INFO, "MMOverhaul",
+                           "MMOverhaul v1.1 loaded (zero-overhead passthrough, cached manifest, capped FBOs, full pass stack)");
     }
     SyncStats();
     return 0;
@@ -103,29 +105,31 @@ void PluginSafeDisable() {
     SyncStats();
 }
 
+// HOT O(1) array/bitmask lookups — ZERO /sdcard/ fopen() calls during boot, menus, or N64 display list replay!
 int PluginShouldStripLighting() {
     return (gConfig.enabled && !gConfig.safe_disabled && gConfig.strip_lighting &&
-            gRenderer.HasActiveZone(static_cast<int32_t>(gStats.active_scene_id))) ? 1 : 0;
+            gRenderer.IsRoomActive(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
 }
 
 int PluginShouldStripFog() {
     return (gConfig.enabled && !gConfig.safe_disabled && gConfig.strip_fog &&
-            gRenderer.HasActiveZone(static_cast<int32_t>(gStats.active_scene_id))) ? 1 : 0;
+            gRenderer.IsRoomActive(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
 }
 
 int PluginShouldStripShade() {
     return (gConfig.enabled && !gConfig.safe_disabled && gConfig.strip_shade &&
-            gRenderer.HasActiveZone(static_cast<int32_t>(gStats.active_scene_id))) ? 1 : 0;
+            gRenderer.IsRoomActive(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
 }
 
-int PluginShouldReplaceRoom(int32_t sceneId, int32_t) {
+int PluginShouldReplaceRoom(int32_t sceneId, int32_t roomNum) {
     gStats.active_scene_id = static_cast<uint32_t>(sceneId);
-    return (gConfig.enabled && !gConfig.safe_disabled && gRenderer.HasActiveZone(sceneId)) ? 1 : 0;
+    gStats.active_room_num = roomNum;
+    return (gConfig.enabled && !gConfig.safe_disabled && gRenderer.IsRoomActive(sceneId, roomNum)) ? 1 : 0;
 }
 
+// STRICT LAZY GL INIT: do NOT compile shaders or allocate FBOs on boot logo / Start menu!
 void PluginOnGlInit() {
-    gRenderer.InitGL();
-    SyncStats();
+    // Intentionally deferred until first active opted-in room draw
 }
 
 void PluginOnGlShutdown() {
@@ -169,6 +173,7 @@ int PluginRequestCollisionHeader(int32_t sceneId,
                                  const OverhaulCollisionHeader* vanilla,
                                  OverhaulCollisionHeader* outPatched) {
     if (!gConfig.enabled || gConfig.safe_disabled || !gHost) return 0;
+    if (!gRenderer.IsZoneConfigured(sceneId)) return 0;
     const char* root = gHost->get_overhaul_root_dir ? gHost->get_overhaul_root_dir() : "/sdcard/Download/mm_overhaul";
     return gColInjector.RequestPatchedHeader(root, sceneId, vanilla, outPatched, gHost->log_message) ? 1 : 0;
 }
@@ -186,7 +191,7 @@ const OverhaulPluginAPI gPluginAPI = {
     OVERHAUL_ABI_VERSION,
     sizeof(OverhaulPluginAPI),
     "MMOverhaul-Zone1",
-    "1.0.0",
+    "1.1.0",
     PluginInit,
     PluginShutdown,
     PluginGetConfig,

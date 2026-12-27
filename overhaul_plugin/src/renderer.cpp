@@ -1,6 +1,7 @@
 #include "renderer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,8 +19,78 @@ namespace overhaul {
 
 namespace {
 
+// Lightweight aspect-preserving resolution cap for Adreno 750 on 3000x2120 displays
+void CalcCappedSize(uint32_t srcW, uint32_t srcH, uint32_t maxW, uint32_t maxH, uint32_t& outW, uint32_t& outH) {
+    if (srcW == 0 || srcH == 0) { outW = outH = 1; return; }
+    float scale = std::min(1.0f, std::min(static_cast<float>(maxW) / srcW, static_cast<float>(maxH) / srcH));
+    outW = std::max(1u, static_cast<uint32_t>(std::lround(srcW * scale)));
+    outH = std::max(1u, static_cast<uint32_t>(std::lround(srcH * scale)));
+}
+
+void SetIdentity(float m[16]) {
+    std::memset(m, 0, sizeof(float) * 16);
+    m[0] = m[5] = m[10] = m[15] = 1.0f;
+}
+
+bool InvertMat4(const float m[16], float invOut[16]) {
+    float inv[16];
+    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+    float det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (std::fabs(det) < 1e-12f) { SetIdentity(invOut); return false; }
+    float id = 1.0f / det;
+    for (int i = 0; i < 16; i++) invOut[i] = inv[i] * id;
+    return true;
+}
+
+void BuildOrthoLightVP(const float sunDir[3], const float center[3], float halfExtent, float zSpan, float out[16]) {
+    float fx = -sunDir[0], fy = -sunDir[1], fz = -sunDir[2];
+    float fl = std::sqrt(fx*fx + fy*fy + fz*fz);
+    if (fl < 1e-5f) { SetIdentity(out); return; }
+    fx /= fl; fy /= fl; fz /= fl;
+    float ux = 0.0f, uy = 1.0f, uz = 0.0f;
+    if (std::fabs(fy) > 0.95f) { uy = 0.0f; uz = 1.0f; }
+    // right = normalize(cross(forward, up))
+    float rx = fy*uz - fz*uy, ry = fz*ux - fx*uz, rz = fx*uy - fy*ux;
+    float rl = std::sqrt(rx*rx + ry*ry + rz*rz);
+    if (rl < 1e-5f) { SetIdentity(out); return; }
+    rx /= rl; ry /= rl; rz /= rl;
+    // true up = cross(right, forward)
+    ux = ry*fz - rz*fy; uy = rz*fx - rx*fz; uz = rx*fy - ry*fx;
+    float ex = center[0] - fx * zSpan * 0.5f;
+    float ey = center[1] - fy * zSpan * 0.5f;
+    float ez = center[2] - fz * zSpan * 0.5f;
+    float s = 1.0f / halfExtent;
+    float sz = 2.0f / zSpan;
+    // Column-major ortho * lookAt
+    out[0] = rx * s;  out[4] = ry * s;  out[8]  = rz * s;  out[12] = -(rx*ex + ry*ey + rz*ez) * s;
+    out[1] = ux * s;  out[5] = uy * s;  out[9]  = uz * s;  out[13] = -(ux*ex + uy*ey + uz*ez) * s;
+    out[2] = fx * sz; out[6] = fy * sz; out[10] = fz * sz; out[14] = -(fx*ex + fy*ey + fz*ez) * sz - 1.0f;
+    out[3] = 0.0f;    out[7] = 0.0f;    out[11] = 0.0f;    out[15] = 1.0f;
+}
+
+bool FileExists(const std::string& p) {
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
 #if defined(__ANDROID__)
-// Optional EXT_disjoint_timer_query function pointers (never fail link if absent)
 using PFNGLGENQUERIESEXTPROC = void (*)(GLsizei, GLuint*);
 using PFNGLDELETEQUERIESEXTPROC = void (*)(GLsizei, const GLuint*);
 using PFNGLBEGINQUERYEXTPROC = void (*)(GLenum, GLuint);
@@ -63,20 +134,11 @@ GLuint CompileStage(GLenum type, const std::string& src, const char* label, std:
     return s;
 }
 
-GLuint LinkProgram(const std::string& vsPath, const std::string& fsPath, const char* label, std::string& errOut) {
-    std::string vsSrc = ReadTextFile(vsPath);
-    std::string fsSrc = ReadTextFile(fsPath);
-    if (vsSrc.empty() || fsSrc.empty()) {
-        errOut = std::string(label) + ": missing shader file";
-        return 0;
-    }
+GLuint LinkProgramSrc(const std::string& vsSrc, const std::string& fsSrc, const char* label, std::string& errOut) {
     GLuint vs = CompileStage(GL_VERTEX_SHADER, vsSrc, label, errOut);
     if (!vs) return 0;
     GLuint fs = CompileStage(GL_FRAGMENT_SHADER, fsSrc, label, errOut);
-    if (!fs) {
-        glDeleteShader(vs);
-        return 0;
-    }
+    if (!fs) { glDeleteShader(vs); return 0; }
     GLuint p = glCreateProgram();
     glAttachShader(p, vs);
     glAttachShader(p, fs);
@@ -93,6 +155,16 @@ GLuint LinkProgram(const std::string& vsPath, const std::string& fsPath, const c
         return 0;
     }
     return p;
+}
+
+GLuint LinkProgram(const std::string& vsPath, const std::string& fsPath, const char* label, std::string& errOut) {
+    std::string vsSrc = ReadTextFile(vsPath);
+    std::string fsSrc = ReadTextFile(fsPath);
+    if (vsSrc.empty() || fsSrc.empty()) {
+        errOut = std::string(label) + ": missing shader file";
+        return 0;
+    }
+    return LinkProgramSrc(vsSrc, fsSrc, label, errOut);
 }
 
 struct FrameUboData {
@@ -121,18 +193,6 @@ struct LightsUboData {
         float colorIntensity[4];
     } lights[8];
 };
-
-void SetIdentity(float m[16]) {
-    std::memset(m, 0, sizeof(float) * 16);
-    m[0] = m[5] = m[10] = m[15] = 1.0f;
-}
-
-bool FileExists(const std::string& p) {
-    FILE* f = std::fopen(p.c_str(), "rb");
-    if (!f) return false;
-    std::fclose(f);
-    return true;
-}
 #endif
 
 } // namespace
@@ -147,6 +207,95 @@ void OverhaulRenderer::SetHost(const OverhaulHostAPI* host) {
         const char* r = mHost->get_overhaul_root_dir();
         if (r && r[0] != '\0') mRootDir = r;
     }
+    LoadManifest();
+}
+
+void OverhaulRenderer::LoadManifest() {
+    std::memset(mActiveZone, 0, sizeof(mActiveZone));
+    std::memset(mRoomMask, 0, sizeof(mRoomMask));
+    std::memset(mFixedTimeOfDay, 0, sizeof(mFixedTimeOfDay));
+    mManifestLoaded = true;
+
+    std::string path = mRootDir + "/config/overhaul_manifest.json";
+    std::ifstream in(path);
+    if (!in.is_open()) {
+        // Fallback: check Scene 0x65 once during init only (never per frame!)
+        if (FileExists(mRootDir + "/zones/0x65/room_overhaul.glb")) {
+            mActiveZone[0x65] = true;
+            mRoomMask[0x65] = 0xFFFFFFFFu;
+            mFixedTimeOfDay[0x65] = true;
+        }
+        Log(OVERHAUL_LOG_WARN, "Manifest missing; checked 0x65 fallback once at init");
+        return;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    std::string txt = ss.str();
+
+    // Minimal zero-dependency parser for active_zones["0xXX"] { "rooms": [...], "fixed_time_of_day": true }
+    size_t pos = 0;
+    while ((pos = txt.find("\"0x", pos)) != std::string::npos) {
+        unsigned sid = 0;
+        if (std::sscanf(txt.c_str() + pos, "\"0x%x\"", &sid) == 1 && sid < 256u) {
+            size_t brace = txt.find('{', pos);
+            if (brace == std::string::npos) break;
+            int depth = 1;
+            size_t end = brace + 1;
+            while (end < txt.size() && depth > 0) {
+                if (txt[end] == '{') depth++;
+                else if (txt[end] == '}') depth--;
+                end++;
+            }
+            std::string block = txt.substr(brace, end - brace);
+            uint32_t mask = 0u;
+            size_t rpos = block.find("\"rooms\"");
+            if (rpos != std::string::npos) {
+                size_t lb = block.find('[', rpos);
+                size_t rb = block.find(']', lb == std::string::npos ? 0 : lb);
+                if (lb != std::string::npos && rb != std::string::npos) {
+                    size_t k = lb + 1;
+                    while (k < rb) {
+                        while (k < rb && !std::isdigit(static_cast<unsigned char>(block[k]))) k++;
+                        if (k < rb) {
+                            int rn = std::atoi(block.c_str() + k);
+                            if (rn >= 0 && rn < 32) mask |= (1u << rn);
+                            while (k < rb && std::isdigit(static_cast<unsigned char>(block[k]))) k++;
+                        }
+                    }
+                }
+            } else {
+                mask = 0xFFFFFFFFu;
+            }
+            bool fixedTod = (block.find("\"fixed_time_of_day\": true") != std::string::npos) ||
+                            (block.find("\"fixed_time_of_day\":true") != std::string::npos);
+            char glbPath[512];
+            std::snprintf(glbPath, sizeof(glbPath), "%s/zones/0x%02X/room_overhaul.glb", mRootDir.c_str(), sid);
+            if (FileExists(glbPath)) {
+                mActiveZone[sid] = true;
+                mRoomMask[sid] = mask;
+                mFixedTimeOfDay[sid] = fixedTod;
+                char msg[192];
+                std::snprintf(msg, sizeof(msg), "Manifest cached scene 0x%02X: roomMask=0x%08X fixedTod=%d",
+                              sid, mask, fixedTod ? 1 : 0);
+                Log(OVERHAUL_LOG_INFO, msg);
+            }
+            pos = end;
+        } else {
+            pos += 3;
+        }
+    }
+}
+
+bool OverhaulRenderer::IsZoneConfigured(int32_t sceneId) const {
+    if (!mEnabled || sceneId < 0 || sceneId >= 256) return false;
+    return mActiveZone[sceneId];
+}
+
+bool OverhaulRenderer::IsRoomActive(int32_t sceneId, int32_t roomNum) const {
+    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mActiveZone[sceneId]) return false;
+    if (roomNum < 0) return true; // scene-wide env/resolve before room draw token
+    if (roomNum >= 32) return false;
+    return (mRoomMask[sceneId] & (1u << roomNum)) != 0u;
 }
 
 void OverhaulRenderer::Log(int level, const char* msg) const {
@@ -172,8 +321,9 @@ void OverhaulRenderer::InitTimerQueries() {
     gGetQueryObjUivEXT = reinterpret_cast<PFNGLGETQUERYOBJECTUIVEXTPROC>(eglGetProcAddress("glGetQueryObjectuivEXT"));
     gGetQueryObjUi64vEXT = reinterpret_cast<PFNGLGETQUERYOBJECTUI64VEXTPROC>(eglGetProcAddress("glGetQueryObjectui64vEXT"));
     if (gGenQueriesEXT && gBeginQueryEXT && gEndQueryEXT && gGetQueryObjUivEXT && gGetQueryObjUi64vEXT) {
-        gGenQueriesEXT(2, mQueryWorld);
-        gGenQueriesEXT(2, mQueryPost);
+        gGenQueriesEXT(kQueryRing, mQueryWorld);
+        gGenQueriesEXT(kQueryRing, mQueryShadow);
+        gGenQueriesEXT(kQueryRing, mQueryPost);
     } else {
         mHasTimerQuery = false;
     }
@@ -182,34 +332,57 @@ void OverhaulRenderer::InitTimerQueries() {
 
 void OverhaulRenderer::PollTimerQueries() {
 #if defined(__ANDROID__)
-    if (!mHasTimerQuery) return;
-    int prev = 1 - mQueryIdx;
-    if (mQueryWorld[prev]) {
+    if (!mHasTimerQuery || !mProfilerEnabled) return;
+    // Read oldest slot (2 frames old in 3-frame ring buffer -> NEVER stalls GPU!)
+    int readIdx = (mQueryIdx + 1) % kQueryRing;
+    if (!mQueryIssued[readIdx]) return;
+    auto readSlot = [](GLuint q, float& outMs) {
+        if (!q) return;
         GLuint avail = 0;
-        gGetQueryObjUivEXT(mQueryWorld[prev], kGL_QUERY_RESULT_AVAILABLE_EXT, &avail);
+        gGetQueryObjUivEXT(q, kGL_QUERY_RESULT_AVAILABLE_EXT, &avail);
         if (avail) {
             uint64_t ns = 0;
-            gGetQueryObjUi64vEXT(mQueryWorld[prev], kGL_QUERY_RESULT_EXT, &ns);
-            mGpuWorldMs = static_cast<float>(ns) * 1e-6f;
+            gGetQueryObjUi64vEXT(q, kGL_QUERY_RESULT_EXT, &ns);
+            outMs = static_cast<float>(ns) * 1e-6f;
         }
-    }
-    if (mQueryPost[prev]) {
-        GLuint avail = 0;
-        gGetQueryObjUivEXT(mQueryPost[prev], kGL_QUERY_RESULT_AVAILABLE_EXT, &avail);
-        if (avail) {
-            uint64_t ns = 0;
-            gGetQueryObjUi64vEXT(mQueryPost[prev], kGL_QUERY_RESULT_EXT, &ns);
-            mGpuPostMs = static_cast<float>(ns) * 1e-6f;
-        }
-    }
+    };
+    readSlot(mQueryWorld[readIdx], mGpuWorldMs);
+    readSlot(mQueryShadow[readIdx], mGpuShadowMs);
+    readSlot(mQueryPost[readIdx], mGpuPostMs);
     mGpuTotalMs = mGpuWorldMs + mGpuShadowMs + mGpuPostMs;
+    mQueryIssued[readIdx] = false;
+#endif
+}
+
+void OverhaulRenderer::InitShadowProgram() {
+#if defined(__ANDROID__)
+    static const char* kShadVs = R"(#version 320 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 4) in vec4 iC0;
+layout(location = 5) in vec4 iC1;
+layout(location = 6) in vec4 iC2;
+layout(location = 7) in vec4 iC3;
+uniform mat4 uLightVP;
+uniform mat4 uModel;
+uniform int uUseInstancing;
+void main() {
+    mat4 m = (uUseInstancing != 0) ? mat4(iC0, iC1, iC2, iC3) : uModel;
+    gl_Position = uLightVP * m * vec4(aPos, 1.0);
+})";
+    static const char* kShadFs = R"(#version 320 es
+precision mediump float;
+void main() {})";
+    std::string e;
+    mProgShadow = LinkProgramSrc(kShadVs, kShadFs, "shadow_depth", e);
+    if (!mProgShadow) Log(OVERHAUL_LOG_WARN, e.c_str());
 #endif
 }
 
 void OverhaulRenderer::InitSporeParticles() {
 #if defined(__ANDROID__)
     static const float kQuad[8] = { -1, -1, 1, -1, -1, 1, 1, 1 };
-    constexpr int kCount = 128;
+    constexpr int kCount = 144;
     std::vector<float> inst(kCount * 8);
     uint32_t seed = 0x65C0FFEEu;
     auto rnd = [&]() {
@@ -217,15 +390,15 @@ void OverhaulRenderer::InitSporeParticles() {
         return static_cast<float>(seed & 0xFFFFu) / 65535.0f;
     };
     for (int i = 0; i < kCount; i++) {
-        inst[i * 8 + 0] = (rnd() - 0.5f) * 900.0f;
-        inst[i * 8 + 1] = rnd() * 240.0f + 15.0f;
-        inst[i * 8 + 2] = (rnd() - 0.5f) * 900.0f;
-        inst[i * 8 + 3] = rnd(); // phase
-        // Golden-lime forest spore palette matching callouts/
-        inst[i * 8 + 4] = 0.72f + rnd() * 0.25f;
-        inst[i * 8 + 5] = 0.90f + rnd() * 0.10f;
-        inst[i * 8 + 6] = 0.22f + rnd() * 0.18f;
-        inst[i * 8 + 7] = 2.4f + rnd() * 3.8f; // size (MM units)
+        inst[i * 8 + 0] = (rnd() - 0.5f) * 950.0f;
+        inst[i * 8 + 1] = rnd() * 240.0f + 18.0f;
+        inst[i * 8 + 2] = (rnd() - 0.5f) * 950.0f;
+        inst[i * 8 + 3] = rnd(); // phase & variant selector
+        // Vibrant glowing yellow-green forest wisp-critters matching callouts/
+        inst[i * 8 + 4] = 0.62f + rnd() * 0.28f;
+        inst[i * 8 + 5] = 0.94f + rnd() * 0.06f;
+        inst[i * 8 + 6] = 0.16f + rnd() * 0.18f;
+        inst[i * 8 + 7] = 5.5f + rnd() * 6.5f; // crisp wisp-critter billboard size (MM units)
     }
     mSporeCount = kCount;
 
@@ -247,6 +420,98 @@ void OverhaulRenderer::InitSporeParticles() {
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 8 * sizeof(float), reinterpret_cast<void*>(4 * sizeof(float)));
     glVertexAttribDivisor(2, 1);
     glBindVertexArray(0);
+#endif
+}
+
+void OverhaulRenderer::CacheUniformLocations() {
+#if defined(__ANDROID__)
+    if (mProgPbr) {
+        mLocPbrModel = glGetUniformLocation(mProgPbr, "uModel");
+        mLocPbrUseInst = glGetUniformLocation(mProgPbr, "uUseInstancing");
+        mLocPbrWindStr = glGetUniformLocation(mProgPbr, "uWindStrength");
+        mLocPbrWindFreq = glGetUniformLocation(mProgPbr, "uWindFreq");
+        mLocPbrAlb = glGetUniformLocation(mProgPbr, "uAlbedoTex");
+        mLocPbrNrm = glGetUniformLocation(mProgPbr, "uNormalTex");
+        mLocPbrOrm = glGetUniformLocation(mProgPbr, "uOrmTex");
+        mLocPbrS0 = glGetUniformLocation(mProgPbr, "uShadowMap0");
+        mLocPbrS1 = glGetUniformLocation(mProgPbr, "uShadowMap1");
+        mLocPbrGtao = glGetUniformLocation(mProgPbr, "uGtaoTex");
+        mLocPbrEros = glGetUniformLocation(mProgPbr, "uErosionNoise");
+        mLocPbrMossCol = glGetUniformLocation(mProgPbr, "uMossColor");
+        mLocPbrBaseCol = glGetUniformLocation(mProgPbr, "uBaseColorFactor");
+        mLocPbrRoughMin = glGetUniformLocation(mProgPbr, "uRoughnessMin");
+        mLocPbrMetal = glGetUniformLocation(mProgPbr, "uMetallicFactor");
+        mLocPbrAlphaCut = glGetUniformLocation(mProgPbr, "uAlphaCutoff");
+        mLocPbrSss = glGetUniformLocation(mProgPbr, "uSssStrength");
+        mLocPbrMossStr = glGetUniformLocation(mProgPbr, "uMossBlendStrength");
+        mLocPbrEmissive = glGetUniformLocation(mProgPbr, "uEmissiveFactor");
+    }
+    if (mProgShadow) {
+        mLocShadVP = glGetUniformLocation(mProgShadow, "uLightVP");
+        mLocShadModel = glGetUniformLocation(mProgShadow, "uModel");
+        mLocShadUseInst = glGetUniformLocation(mProgShadow, "uUseInstancing");
+    }
+    if (mProgSpores) {
+        mLocSporeVP = glGetUniformLocation(mProgSpores, "uViewProj");
+        mLocSporeRight = glGetUniformLocation(mProgSpores, "uCamRight");
+        mLocSporeUp = glGetUniformLocation(mProgSpores, "uCamUp");
+        mLocSporeTime = glGetUniformLocation(mProgSpores, "uTimeSec");
+    }
+    if (mProgGtao) {
+        mLocGtaoDepth = glGetUniformLocation(mProgGtao, "uDepthTex");
+        mLocGtaoViewport = glGetUniformLocation(mProgGtao, "uViewport");
+        mLocGtaoRadius = glGetUniformLocation(mProgGtao, "uRadius");
+        mLocGtaoBias = glGetUniformLocation(mProgGtao, "uBias");
+        mLocGtaoIntensity = glGetUniformLocation(mProgGtao, "uIntensity");
+        mLocGtaoNear = glGetUniformLocation(mProgGtao, "uNear");
+        mLocGtaoFar = glGetUniformLocation(mProgGtao, "uFar");
+    }
+    if (mProgSky) {
+        mLocSkyInvVP = glGetUniformLocation(mProgSky, "uInvViewProj");
+        mLocSkyCamPos = glGetUniformLocation(mProgSky, "uCameraPos");
+        mLocSkySunDir = glGetUniformLocation(mProgSky, "uSunDir");
+        mLocSkySunCol = glGetUniformLocation(mProgSky, "uSunColor");
+        mLocSkyZenith = glGetUniformLocation(mProgSky, "uSkyZenith");
+        mLocSkyHorizon = glGetUniformLocation(mProgSky, "uSkyHorizon");
+    }
+    if (mProgVolFog) {
+        mLocVfDepth = glGetUniformLocation(mProgVolFog, "uDepthTex");
+        mLocVfS0 = glGetUniformLocation(mProgVolFog, "uShadowMap0");
+        mLocVfS1 = glGetUniformLocation(mProgVolFog, "uShadowMap1");
+        mLocVfEros = glGetUniformLocation(mProgVolFog, "uErosionNoise");
+        mLocVfInvVP = glGetUniformLocation(mProgVolFog, "uInvViewProj");
+        mLocVfCas0 = glGetUniformLocation(mProgVolFog, "uCascadeVP[0]");
+        mLocVfCas1 = glGetUniformLocation(mProgVolFog, "uCascadeVP[1]");
+        mLocVfCamPos = glGetUniformLocation(mProgVolFog, "uCameraPos");
+        mLocVfSunDir = glGetUniformLocation(mProgVolFog, "uSunDir");
+        mLocVfSunCol = glGetUniformLocation(mProgVolFog, "uSunColor");
+        mLocVfFogCol = glGetUniformLocation(mProgVolFog, "uFogColor");
+        mLocVfParams = glGetUniformLocation(mProgVolFog, "uFogParams");
+    }
+    if (mProgBloomDown) {
+        mLocBdSrc = glGetUniformLocation(mProgBloomDown, "uSrcTex");
+        mLocBdTexel = glGetUniformLocation(mProgBloomDown, "uTexelSize");
+        mLocBdFirst = glGetUniformLocation(mProgBloomDown, "uFirstMip");
+    }
+    if (mProgBloomUp) {
+        mLocBuSrc = glGetUniformLocation(mProgBloomUp, "uSrcTex");
+        mLocBuTexel = glGetUniformLocation(mProgBloomUp, "uTexelSize");
+        mLocBuRadius = glGetUniformLocation(mProgBloomUp, "uRadius");
+    }
+    if (mProgResolve) {
+        mLocResHdr = glGetUniformLocation(mProgResolve, "uHdrColor");
+        mLocResDepth = glGetUniformLocation(mProgResolve, "uDepthTex");
+        mLocResSky = glGetUniformLocation(mProgResolve, "uSkyTex");
+        mLocResVf = glGetUniformLocation(mProgResolve, "uVolFogTex");
+        mLocResBloom = glGetUniformLocation(mProgResolve, "uBloomTex");
+        mLocResLut = glGetUniformLocation(mProgResolve, "uLut3D");
+        mLocResExp = glGetUniformLocation(mProgResolve, "uExposure");
+        mLocResBloomStr = glGetUniformLocation(mProgResolve, "uBloomStrength");
+        mLocResLutStr = glGetUniformLocation(mProgResolve, "uLutStrength");
+        mLocResSkyBlend = glGetUniformLocation(mProgResolve, "uSkyBlend");
+        mLocResVfBlend = glGetUniformLocation(mProgResolve, "uVolFogBlend");
+        mLocResTime = glGetUniformLocation(mProgResolve, "uTimeSec");
+    }
 #endif
 }
 
@@ -276,13 +541,14 @@ void OverhaulRenderer::InitGL() {
     glBufferData(GL_UNIFORM_BUFFER, sizeof(LightsUboData), nullptr, GL_DYNAMIC_DRAW);
     glGenVertexArrays(1, &mEmptyVao);
 
+    InitShadowProgram();
     InitSporeParticles();
     InitTimerQueries();
     ReloadShaders();
     mGlReady = true;
 
     char msg[256];
-    std::snprintf(msg, sizeof(msg), "Renderer GL init done: floatFbo=%d timerQ=%d lut=%u erosion3D=%u",
+    std::snprintf(msg, sizeof(msg), "Lazy GL init complete (entered active room): floatFbo=%d timerQ=%d lut=%u erosion3D=%u",
                   mHasFloatFbo ? 1 : 0, mHasTimerQuery ? 1 : 0, mTexLut3D, mTexErosion3D);
     Log(OVERHAUL_LOG_INFO, msg);
 #endif
@@ -298,7 +564,7 @@ void OverhaulRenderer::ShutdownGL() {
     mInstBatches.clear();
     DestroyFbos();
     auto delProg = [](uint32_t& p) { if (p) { glDeleteProgram(p); p = 0; } };
-    delProg(mProgPbr); delProg(mProgGtao); delProg(mProgVolFog); delProg(mProgSky);
+    delProg(mProgShadow); delProg(mProgPbr); delProg(mProgGtao); delProg(mProgVolFog); delProg(mProgSky);
     delProg(mProgSpores); delProg(mProgWater); delProg(mProgBloomDown); delProg(mProgBloomUp); delProg(mProgResolve);
     if (mTexWhite) { glDeleteTextures(1, &mTexWhite); mTexWhite = 0; }
     if (mTexFlatNormal) { glDeleteTextures(1, &mTexFlatNormal); mTexFlatNormal = 0; }
@@ -312,11 +578,17 @@ void OverhaulRenderer::ShutdownGL() {
     if (mSporeQuadVbo) { glDeleteBuffers(1, &mSporeQuadVbo); mSporeQuadVbo = 0; }
     if (mSporeInstVbo) { glDeleteBuffers(1, &mSporeInstVbo); mSporeInstVbo = 0; }
     if (gDeleteQueriesEXT && mQueryWorld[0]) {
-        gDeleteQueriesEXT(2, mQueryWorld);
-        gDeleteQueriesEXT(2, mQueryPost);
-        mQueryWorld[0] = mQueryWorld[1] = mQueryPost[0] = mQueryPost[1] = 0;
+        gDeleteQueriesEXT(kQueryRing, mQueryWorld);
+        gDeleteQueriesEXT(kQueryRing, mQueryShadow);
+        gDeleteQueriesEXT(kQueryRing, mQueryPost);
+        std::memset(mQueryWorld, 0, sizeof(mQueryWorld));
+        std::memset(mQueryShadow, 0, sizeof(mQueryShadow));
+        std::memset(mQueryPost, 0, sizeof(mQueryPost));
     }
     mGlReady = false;
+    mLoggedActivePipeline = false;
+    mLoadedSceneId = -1;
+    mLoadAttemptedSceneId = -1;
 #endif
 }
 
@@ -326,6 +598,9 @@ bool OverhaulRenderer::ReloadShaders() {
     mStatusText = "Shader reload (non-Android stub)";
     return true;
 #else
+    LoadManifest();
+    mLoadAttemptedSceneId = -1; // allow manual reload to retry failed assets
+    mShaderAttempted = true;
     const std::string sd = mRootDir + "/shaders/";
     std::string err;
     int okCount = 0;
@@ -355,9 +630,12 @@ bool OverhaulRenderer::ReloadShaders() {
     trySwap(mProgBloomUp, "hdr_resolve.vert", "bloom_upsample.frag", "bloom_up");
     trySwap(mProgResolve, "hdr_resolve.vert", "hdr_resolve.frag", "hdr_resolve");
 
+    CacheUniformLocations();
+    mLoggedActivePipeline = false;
     mShaderReloadCount++;
     char msg[192];
-    std::snprintf(msg, sizeof(msg), "Shaders #%u: ok=%d fail=%d", mShaderReloadCount, okCount, failCount);
+    std::snprintf(msg, sizeof(msg), "Shaders #%u: ok=%d fail=%d (shadow=%s)",
+                  mShaderReloadCount, okCount, failCount, mProgShadow ? "on" : "off");
     mStatusText = failCount ? (std::string(msg) + " | " + err) : msg;
     Log(failCount ? OVERHAUL_LOG_WARN : OVERHAUL_LOG_INFO, mStatusText.c_str());
     return failCount == 0;
@@ -374,6 +652,11 @@ bool OverhaulRenderer::EnsureFbos(uint32_t w, uint32_t h) {
     DestroyFbos();
     mFbW = w;
     mFbH = h;
+    // Strict Adreno 750 resolution caps for 3000x2120 tablet display
+    CalcCappedSize(w / 2, h / 2, 960, 680, mGtaoW, mGtaoH);
+    CalcCappedSize(w / 4, h / 4, 480, 340, mVolW, mVolH);
+    CalcCappedSize(w / 2, h / 2, 640, 452, mWaterW, mWaterH);
+
     GLenum colFmt = mHasFloatFbo ? GL_RGBA16F : GL_RGBA8;
     GLenum colType = mHasFloatFbo ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
 
@@ -389,7 +672,7 @@ bool OverhaulRenderer::EnsureFbos(uint32_t w, uint32_t h) {
         return t;
     };
 
-    // Main RGBA16F linear HDR + Depth
+    // Main RGBA16F linear HDR + Depth (matches active viewport)
     mHdrColorTex = mkTex(w, h, colFmt, GL_RGBA, colType, GL_LINEAR);
     mHdrDepthTex = mkTex(w, h, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
     glGenFramebuffers(1, &mHdrFbo);
@@ -397,27 +680,25 @@ bool OverhaulRenderer::EnsureFbos(uint32_t w, uint32_t h) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mHdrColorTex, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, mHdrDepthTex, 0);
 
-    // Half-res GTAO
-    uint32_t hw = std::max(1u, w / 2), hh = std::max(1u, h / 2);
-    mGtaoTex = mkTex(hw, hh, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
+    // Half-res GTAO (capped <= 960x680)
+    mGtaoTex = mkTex(mGtaoW, mGtaoH, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_LINEAR);
     glGenFramebuffers(1, &mGtaoFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, mGtaoFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mGtaoTex, 0);
 
-    // Quarter-res Volumetric Fog + Sky
-    uint32_t qw = std::max(1u, w / 4), qh = std::max(1u, h / 4);
-    mVolFogTex = mkTex(qw, qh, colFmt, GL_RGBA, colType, GL_LINEAR);
+    // Quarter-res Volumetric Fog + Hillaire Sky/Clouds (capped <= 480x340)
+    mVolFogTex = mkTex(mVolW, mVolH, colFmt, GL_RGBA, colType, GL_LINEAR);
     glGenFramebuffers(1, &mVolFogFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, mVolFogFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mVolFogTex, 0);
 
-    mSkyTex = mkTex(qw, qh, colFmt, GL_RGBA, colType, GL_LINEAR);
+    mSkyTex = mkTex(mVolW, mVolH, colFmt, GL_RGBA, colType, GL_LINEAR);
     glGenFramebuffers(1, &mSkyFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, mSkyFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mSkyTex, 0);
 
-    // Half-res Planar Water reflection target (ready with toggle)
-    mWaterReflTex = mkTex(hw, hh, colFmt, GL_RGBA, colType, GL_LINEAR);
+    // Half-res Planar Water reflection target (capped <= 640x452, toggleable)
+    mWaterReflTex = mkTex(mWaterW, mWaterH, colFmt, GL_RGBA, colType, GL_LINEAR);
     glGenFramebuffers(1, &mWaterReflFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, mWaterReflFbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mWaterReflTex, 0);
@@ -430,9 +711,11 @@ bool OverhaulRenderer::EnsureFbos(uint32_t w, uint32_t h) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, mShadowTex[i], 0);
     }
 
-    // 6-mip Karis bloom chain
-    uint32_t bw = std::max(1u, w / 2), bh = std::max(1u, h / 2);
+    // 6-mip Karis bloom chain (mip 0 capped <= 960x680)
+    uint32_t bw = mGtaoW, bh = mGtaoH;
     for (int i = 0; i < 6; i++) {
+        mBloomW[i] = bw;
+        mBloomH[i] = bh;
         mBloomTex[i] = mkTex(bw, bh, colFmt, GL_RGBA, colType, GL_LINEAR);
         glGenFramebuffers(1, &mBloomFbo[i]);
         glBindFramebuffer(GL_FRAMEBUFFER, mBloomFbo[i]);
@@ -442,6 +725,11 @@ bool OverhaulRenderer::EnsureFbos(uint32_t w, uint32_t h) {
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    char msg[256];
+    std::snprintf(msg, sizeof(msg), "FBOs allocated: hdr=%ux%u gtao=%ux%u vol/sky=%ux%u bloom0=%ux%u shadow=2x1024",
+                  mFbW, mFbH, mGtaoW, mGtaoH, mVolW, mVolH, mBloomW[0], mBloomH[0]);
+    Log(OVERHAUL_LOG_INFO, msg);
     return true;
 #endif
 }
@@ -459,8 +747,8 @@ void OverhaulRenderer::DestroyFbos() {
     delFboTex(mSkyFbo, mSkyTex);
     delFboTex(mWaterReflFbo, mWaterReflTex);
     for (int i = 0; i < 2; i++) delFboTex(mShadowFbo[i], mShadowTex[i]);
-    for (int i = 0; i < 6; i++) delFboTex(mBloomFbo[i], mBloomTex[i]);
-    mFbW = mFbH = 0;
+    for (int i = 0; i < 6; i++) { delFboTex(mBloomFbo[i], mBloomTex[i]); mBloomW[i] = mBloomH[i] = 0; }
+    mFbW = mFbH = mGtaoW = mGtaoH = mVolW = mVolH = mWaterW = mWaterH = 0;
 #endif
 }
 
@@ -468,31 +756,19 @@ void OverhaulRenderer::LoadZoneLightsJson(const char* path) {
     mStaticLights.clear();
     std::ifstream in(path);
     if (!in.is_open()) return;
-    // Zone 0x65 art-directed default fill/accent lights (overridable via lights.json)
+    // Zone 0x65 art-directed default fill/accent lights (cool canopy bounce + cave portal green + subtle amber)
     mStaticLights.push_back({ { -420.0f, 75.0f, -360.0f }, 380.0f, { 0.20f, 0.82f, 0.34f }, 4.2f, 3 });
-    mStaticLights.push_back({ {  180.0f, 80.0f, -120.0f }, 260.0f, { 1.00f, 0.48f, 0.12f }, 2.8f, 4 });
-    mStaticLights.push_back({ {    0.0f, 260.0f,  40.0f }, 640.0f, { 0.30f, 0.62f, 0.68f }, 2.0f, 0 });
+    mStaticLights.push_back({ {  180.0f, 80.0f, -120.0f }, 260.0f, { 1.00f, 0.48f, 0.12f }, 2.6f, 4 });
+    mStaticLights.push_back({ {    0.0f, 260.0f,  40.0f }, 640.0f, { 0.30f, 0.62f, 0.68f }, 2.1f, 0 });
     mStaticLights.push_back({ {  280.0f, 140.0f, 220.0f }, 400.0f, { 0.34f, 0.68f, 0.42f }, 1.7f, 0 });
-}
-
-bool OverhaulRenderer::HasActiveZone(int32_t sceneId) const {
-    if (!mEnabled) return false;
-#if defined(__ANDROID__)
-    char p[512];
-    std::snprintf(p, sizeof(p), "%s/zones/0x%02X/room_overhaul.glb",
-                  mRootDir.c_str(), static_cast<unsigned>(sceneId & 0xFF));
-    return FileExists(p);
-#else
-    (void)sceneId;
-    return false;
-#endif
 }
 
 void OverhaulRenderer::EnsureZoneLoaded(int32_t sceneId) {
 #if !defined(__ANDROID__)
     (void)sceneId;
 #else
-    if (mLoadedSceneId == sceneId) return;
+    if (mLoadedSceneId == sceneId || mLoadAttemptedSceneId == sceneId) return;
+    mLoadAttemptedSceneId = sceneId;
     mRoomModel.Destroy();
     for (auto& b : mInstBatches) {
         b.model.Destroy();
@@ -542,6 +818,7 @@ void OverhaulRenderer::EnsureZoneLoaded(int32_t sceneId) {
             mInstBatches.push_back(std::move(rb));
         }
     }
+    mLoggedActivePipeline = false;
 #endif
 }
 
@@ -554,22 +831,159 @@ void OverhaulRenderer::OnFrameBegin(const OverhaulFrameInfo& frame) {
     mRenderedThisFrame = false;
     mLastDrawCalls = 0;
     mLastTris = 0;
+    mShadowValid = mGtaoValid = mSkyValid = mVolFogValid = false;
+
+    // STRICT ZERO-OVERHEAD PASSTHROUGH outside opted-in scenes/rooms (boot logo, menus, skipped rooms)!
+    if (!mEnabled || !IsRoomActive(frame.scene_id, frame.room_num)) {
+        return;
+    }
 #if defined(__ANDROID__)
-    if (!mGlReady) InitGL();
-    if (mEnabled && frame.fb_width > 0 && frame.fb_height > 0) {
+    if (!mGlReady && !mShaderAttempted) {
+        InitGL();
+    }
+    if (mGlReady && frame.fb_width > 0 && frame.fb_height > 0) {
         EnsureFbos(frame.fb_width, frame.fb_height);
     }
     PollTimerQueries();
-#else
-    (void)frame;
 #endif
 }
 
-void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken&, const OverhaulFrameInfo& frame) {
-#if !defined(__ANDROID__)
-    (void)frame;
+void OverhaulRenderer::RenderShadowCascades(const float sunDir[3], const float center[3]) {
+#if defined(__ANDROID__)
+    mShadowValid = false;
+    if (!mProgShadow || !mShadowFbo[0] || !mShadowFbo[1] || mQualityPreset >= 2) return;
+
+    if (mHasTimerQuery && mProfilerEnabled && mQueryShadow[mQueryIdx]) {
+        gBeginQueryEXT(kGL_TIME_ELAPSED_EXT, mQueryShadow[mQueryIdx]);
+    }
+
+    float ident[16];
+    SetIdentity(ident);
+    BuildOrthoLightVP(sunDir, center, 260.0f, 1200.0f, mCascadeVP[0]);
+    BuildOrthoLightVP(sunDir, center, 720.0f, 1600.0f, mCascadeVP[1]);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glUseProgram(mProgShadow);
+    glUniformMatrix4fv(mLocShadModel, 1, GL_FALSE, ident);
+
+    for (int ci = 0; ci < 2; ci++) {
+        glBindFramebuffer(GL_FRAMEBUFFER, mShadowFbo[ci]);
+        glViewport(0, 0, 1024, 1024);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glUniformMatrix4fv(mLocShadVP, 1, GL_FALSE, mCascadeVP[ci]);
+        glUniform1i(mLocShadUseInst, 0);
+        for (const auto& p : mRoomModel.primitives) {
+            glBindVertexArray(p.vao);
+            glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(p.indexCount), GL_UNSIGNED_INT, nullptr);
+        }
+    }
+
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    mShadowValid = true;
+    if (mHasTimerQuery && mProfilerEnabled && mQueryShadow[mQueryIdx]) {
+        gEndQueryEXT(kGL_TIME_ELAPSED_EXT);
+    }
 #else
-    if (!mEnabled || !mGlReady || !mProgPbr) return;
+    (void)sunDir; (void)center;
+#endif
+}
+
+void OverhaulRenderer::RenderGtaoPass(uint32_t) {
+#if defined(__ANDROID__)
+    mGtaoValid = false;
+    if (!mProgGtao || !mGtaoFbo || mQualityPreset >= 2) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, mGtaoFbo);
+    glViewport(0, 0, static_cast<GLsizei>(mGtaoW), static_cast<GLsizei>(mGtaoH));
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(mProgGtao);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, mHdrDepthTex);
+    glUniform1i(mLocGtaoDepth, 0);
+    glUniform4f(mLocGtaoViewport, static_cast<float>(mGtaoW), static_cast<float>(mGtaoH),
+                1.0f / mGtaoW, 1.0f / mGtaoH);
+    glUniform1f(mLocGtaoRadius, 18.0f);
+    glUniform1f(mLocGtaoBias, 0.35f);
+    glUniform1f(mLocGtaoIntensity, 0.85f);
+    glUniform1f(mLocGtaoNear, 10.0f);
+    glUniform1f(mLocGtaoFar, 4000.0f);
+    glBindVertexArray(mEmptyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    mGtaoValid = true;
+#endif
+}
+
+void OverhaulRenderer::RenderSkyPass(const float invVP[16], const float camPos[3], const float sunDir[3],
+                                     const float sunCol[3], bool fixedTod) {
+#if defined(__ANDROID__)
+    mSkyValid = false;
+    if (!mProgSky || !mSkyFbo) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, mSkyFbo);
+    glViewport(0, 0, static_cast<GLsizei>(mVolW), static_cast<GLsizei>(mVolH));
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(mProgSky);
+    glUniformMatrix4fv(mLocSkyInvVP, 1, GL_FALSE, invVP);
+    glUniform4f(mLocSkyCamPos, camPos[0], camPos[1], camPos[2], mTimeSec);
+    glUniform4f(mLocSkySunDir, sunDir[0], sunDir[1], sunDir[2], 2.2f);
+    glUniform4f(mLocSkySunCol, sunCol[0], sunCol[1], sunCol[2], 1.0f);
+    if (fixedTod) {
+        glUniform4f(mLocSkyZenith, 0.025f, 0.095f, 0.130f, 0.55f);
+        glUniform4f(mLocSkyHorizon, 0.068f, 0.195f, 0.235f, 1.0f);
+    } else {
+        int day = std::max(1, std::min(3, mEnv.day));
+        float cloudD = (day == 1) ? 0.35f : ((day == 2) ? 0.62f : 0.88f);
+        glUniform4f(mLocSkyZenith, 0.10f, 0.22f, 0.30f, cloudD);
+        glUniform4f(mLocSkyHorizon, 0.24f, 0.42f, 0.48f, static_cast<float>(day));
+    }
+    glBindVertexArray(mEmptyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    mSkyValid = true;
+#else
+    (void)invVP; (void)camPos; (void)sunDir; (void)sunCol; (void)fixedTod;
+#endif
+}
+
+void OverhaulRenderer::RenderVolFogPass(const float invVP[16], const float camPos[3], const float sunDir[3],
+                                        const float sunCol[3]) {
+#if defined(__ANDROID__)
+    mVolFogValid = false;
+    if (!mProgVolFog || !mVolFogFbo || mQualityPreset >= 2) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, mVolFogFbo);
+    glViewport(0, 0, static_cast<GLsizei>(mVolW), static_cast<GLsizei>(mVolH));
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(mProgVolFog);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, mHdrDepthTex);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, mShadowTex[0]);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, mShadowTex[1]);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_3D, mTexErosion3D);
+    glUniform1i(mLocVfDepth, 0);
+    glUniform1i(mLocVfS0, 1);
+    glUniform1i(mLocVfS1, 2);
+    glUniform1i(mLocVfEros, 3);
+    glUniformMatrix4fv(mLocVfInvVP, 1, GL_FALSE, invVP);
+    glUniformMatrix4fv(mLocVfCas0, 1, GL_FALSE, mCascadeVP[0]);
+    glUniformMatrix4fv(mLocVfCas1, 1, GL_FALSE, mCascadeVP[1]);
+    glUniform4f(mLocVfCamPos, camPos[0], camPos[1], camPos[2], mTimeSec);
+    glUniform4f(mLocVfSunDir, sunDir[0], sunDir[1], sunDir[2], 2.15f);
+    glUniform4f(mLocVfSunCol, sunCol[0], sunCol[1], sunCol[2], 1.0f);
+    glUniform4f(mLocVfFogCol, 0.042f, 0.135f, 0.168f, 1.0f);
+    glUniform4f(mLocVfParams, 0.026f, 0.62f, 650.0f, 0.85f);
+    glBindVertexArray(mEmptyVao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    mVolFogValid = true;
+#else
+    (void)invVP; (void)camPos; (void)sunDir; (void)sunCol;
+#endif
+}
+
+void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken& token, const OverhaulFrameInfo& frame) {
+#if !defined(__ANDROID__)
+    (void)token; (void)frame;
+#else
+    if (!mEnabled || !IsRoomActive(frame.scene_id, token.room_num)) return;
+    if (!mGlReady && !mShaderAttempted) InitGL();
+    if (!mGlReady || !mProgPbr) return;
     EnsureZoneLoaded(frame.scene_id);
     if (mRoomModel.primitives.empty() && mInstBatches.empty()) return;
     if (!EnsureFbos(frame.fb_width ? frame.fb_width : 1280, frame.fb_height ? frame.fb_height : 720)) return;
@@ -577,58 +991,70 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken&, const OverhaulF
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
 
-    if (mHasTimerQuery && mQueryWorld[mQueryIdx]) {
+    // Derive camera position & inverse view-projection analytically
+    InvertMat4(frame.modelview_proj, mLastInvVP);
+    const float* iv = mLastInvVP;
+    float camW = iv[15] + iv[11];
+    if (std::fabs(camW) > 1e-4f) {
+        mLastCamPos[0] = (iv[12] + iv[8]) / camW;
+        mLastCamPos[1] = (iv[13] + iv[9]) / camW;
+        mLastCamPos[2] = (iv[14] + iv[10]) / camW;
+    }
+
+    mLastFixedTod = mFixedTimeOfDay[frame.scene_id];
+    float sx = -0.45f, sy = 0.72f, sz = -0.53f;
+    float sl = std::sqrt(sx * sx + sy * sy + sz * sz);
+    mLastSunDir[0] = sx / sl; mLastSunDir[1] = sy / sl; mLastSunDir[2] = sz / sl;
+    if (mLastFixedTod) {
+        mLastSunCol[0] = 0.44f; mLastSunCol[1] = 0.76f; mLastSunCol[2] = 0.82f;
+    } else {
+        int day = std::max(1, std::min(3, mEnv.day));
+        if (day == 2)      { mLastSunCol[0] = 0.95f; mLastSunCol[1] = 0.74f; mLastSunCol[2] = 0.48f; }
+        else if (day == 3) { mLastSunCol[0] = 0.92f; mLastSunCol[1] = 0.42f; mLastSunCol[2] = 0.36f; }
+        else               { mLastSunCol[0] = 0.46f; mLastSunCol[1] = 0.74f; mLastSunCol[2] = 0.80f; }
+    }
+
+    // 1. 2-cascade shadow map pass (before main world draw)
+    RenderShadowCascades(mLastSunDir, mLastCamPos);
+
+    if (mHasTimerQuery && mProfilerEnabled && mQueryWorld[mQueryIdx]) {
         gBeginQueryEXT(kGL_TIME_ELAPSED_EXT, mQueryWorld[mQueryIdx]);
     }
 
-    // Bind linear RGBA16F HDR target
+    // 2. Bind linear RGBA16F HDR target
     glBindFramebuffer(GL_FRAMEBUFFER, mHdrFbo);
     glViewport(0, 0, static_cast<GLsizei>(mFbW), static_cast<GLsizei>(mFbH));
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
-    glClearColor(0.06f, 0.14f, 0.17f, 1.0f);
+    glClearColor(0.032f, 0.098f, 0.128f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // Build Frame UBO with Day 1->3 tint + Zone 0x65 cool-teal forest fog
+    // 3. Build Frame UBO
     FrameUboData fu{};
     std::memcpy(fu.viewProj, frame.modelview_proj, sizeof(fu.viewProj));
     std::memcpy(fu.proj, frame.projection, sizeof(fu.proj));
     SetIdentity(fu.view);
-    SetIdentity(fu.invViewProj);
-    SetIdentity(fu.cascadeVP[0]);
-    SetIdentity(fu.cascadeVP[1]);
+    std::memcpy(fu.invViewProj, mLastInvVP, sizeof(fu.invViewProj));
+    std::memcpy(fu.cascadeVP[0], mCascadeVP[0], sizeof(fu.cascadeVP[0]));
+    std::memcpy(fu.cascadeVP[1], mCascadeVP[1], sizeof(fu.cascadeVP[1]));
+    fu.cameraPos[0] = mLastCamPos[0]; fu.cameraPos[1] = mLastCamPos[1]; fu.cameraPos[2] = mLastCamPos[2];
     fu.cameraPos[3] = mTimeSec;
-
-    // Scene 0x65 (Z2_LOST_WOODS) is locked to ONE constant eerie foggy forest-night mood.
-    // Keep the 3-day sun/cloud progression active ONLY for outdoor Termina/Clock Town scenes.
-    const bool fixedTimeOfDay = (frame.scene_id == 0x65);
-    float sx = -0.38f, sy = 0.72f, sz = -0.58f;
-    float sl = std::sqrt(sx * sx + sy * sy + sz * sz);
-    fu.sunDir[0] = sx / sl; fu.sunDir[1] = sy / sl; fu.sunDir[2] = sz / sl; fu.sunDir[3] = 2.35f;
-    if (fixedTimeOfDay) {
-        fu.sunColor[0] = 0.44f; fu.sunColor[1] = 0.76f; fu.sunColor[2] = 0.82f;
-        fu.sunColor[3] = 1.0f;
+    fu.sunDir[0] = mLastSunDir[0]; fu.sunDir[1] = mLastSunDir[1]; fu.sunDir[2] = mLastSunDir[2]; fu.sunDir[3] = 2.35f;
+    fu.sunColor[0] = mLastSunCol[0]; fu.sunColor[1] = mLastSunCol[1]; fu.sunColor[2] = mLastSunCol[2];
+    fu.sunColor[3] = mLastFixedTod ? 1.0f : static_cast<float>(std::max(1, std::min(3, mEnv.day)));
+    if (mLastFixedTod) {
         fu.skyColor[0] = 0.14f; fu.skyColor[1] = 0.34f; fu.skyColor[2] = 0.40f; fu.skyColor[3] = 1.20f;
         fu.groundColor[0] = 0.045f; fu.groundColor[1] = 0.085f; fu.groundColor[2] = 0.055f; fu.groundColor[3] = 0.0f;
         fu.fogUpperColor[0] = 0.029f; fu.fogUpperColor[1] = 0.108f; fu.fogUpperColor[2] = 0.142f; fu.fogUpperColor[3] = 0.052f;
         fu.fogGroundColor[0] = 0.075f; fu.fogGroundColor[1] = 0.155f; fu.fogGroundColor[2] = 0.165f; fu.fogGroundColor[3] = 0.40f;
     } else {
-        int day = std::max(1, std::min(3, mEnv.day));
-        if (day == 2) {
-            fu.sunColor[0] = 0.95f; fu.sunColor[1] = 0.74f; fu.sunColor[2] = 0.48f;
-        } else if (day == 3) {
-            fu.sunColor[0] = 0.92f; fu.sunColor[1] = 0.42f; fu.sunColor[2] = 0.36f;
-        } else {
-            fu.sunColor[0] = 0.46f; fu.sunColor[1] = 0.74f; fu.sunColor[2] = 0.80f;
-        }
-        fu.sunColor[3] = static_cast<float>(day);
         fu.skyColor[0] = 0.16f; fu.skyColor[1] = 0.34f; fu.skyColor[2] = 0.40f; fu.skyColor[3] = 1.15f;
         fu.groundColor[0] = 0.05f; fu.groundColor[1] = 0.08f; fu.groundColor[2] = 0.05f; fu.groundColor[3] = mEnv.time_fp32;
         fu.fogUpperColor[0] = 0.11f; fu.fogUpperColor[1] = 0.26f; fu.fogUpperColor[2] = 0.32f; fu.fogUpperColor[3] = 0.048f;
         fu.fogGroundColor[0] = 0.18f; fu.fogGroundColor[1] = 0.30f; fu.fogGroundColor[2] = 0.31f; fu.fogGroundColor[3] = 0.36f;
     }
-    fu.fogParams[0] = 8.5f;  // 0.85 m = 8.5 MM units
-    fu.fogParams[1] = 180.0f; // 18 m = 180 MM units
+    fu.fogParams[0] = 8.5f;   // Layer 1 ground mist max height 0.85m
+    fu.fogParams[1] = 180.0f; // Layer 3 upper-rim haze start 18m
     fu.fogParams[2] = 0.028f;
     fu.fogParams[3] = 0.62f;
     fu.viewport[0] = static_cast<float>(mFbW);
@@ -636,15 +1062,15 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken&, const OverhaulF
     fu.viewport[2] = 1.0f / fu.viewport[0];
     fu.viewport[3] = 1.0f / fu.viewport[1];
     fu.flags[0] = static_cast<float>(mQualityPreset);
-    fu.flags[1] = 0.0f; // shadow pass toggle
-    fu.flags[2] = 0.0f; // gtao pass toggle
+    fu.flags[1] = mShadowValid ? 1.0f : 0.0f;
+    fu.flags[2] = 0.0f; // GTAO runs after depth pre-pass/world pass for next-frame or resolve modulation
     fu.flags[3] = 1.0f; // 3-layer fog ON
 
     glBindBuffer(GL_UNIFORM_BUFFER, mUboFrame);
     glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(fu), &fu);
     glBindBufferBase(GL_UNIFORM_BUFFER, 0, mUboFrame);
 
-    // Build Lights UBO (live emitters + Zone 0x65 static lights)
+    // Lights UBO (live Tatl/torch emitters + static Zone lights)
     LightsUboData lu{};
     int lc = 0;
     for (uint32_t i = 0; i < mEnv.emitter_count && lc < 8; i++) {
@@ -676,35 +1102,38 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken&, const OverhaulF
     glBindBufferBase(GL_UNIFORM_BUFFER, 1, mUboLights);
 
     glUseProgram(mProgPbr);
-    glActiveTexture(GL_TEXTURE6);
-    glBindTexture(GL_TEXTURE_3D, mTexErosion3D);
-    glUniform1i(glGetUniformLocation(mProgPbr, "uErosionNoise"), 6);
-    glUniform1i(glGetUniformLocation(mProgPbr, "uAlbedoTex"), 0);
-    glUniform1i(glGetUniformLocation(mProgPbr, "uNormalTex"), 1);
-    glUniform1i(glGetUniformLocation(mProgPbr, "uOrmTex"), 2);
-    glUniform3f(glGetUniformLocation(mProgPbr, "uMossColor"), 0.09f, 0.20f, 0.07f);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, mShadowTex[0]);
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, mShadowTex[1]);
+    glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, mGtaoTex);
+    glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_3D, mTexErosion3D);
+    glUniform1i(mLocPbrAlb, 0);
+    glUniform1i(mLocPbrNrm, 1);
+    glUniform1i(mLocPbrOrm, 2);
+    glUniform1i(mLocPbrS0, 3);
+    glUniform1i(mLocPbrS1, 4);
+    glUniform1i(mLocPbrGtao, 5);
+    glUniform1i(mLocPbrEros, 6);
+    glUniform3f(mLocPbrMossCol, 0.09f, 0.20f, 0.07f);
 
     float ident[16];
     SetIdentity(ident);
-    glUniformMatrix4fv(glGetUniformLocation(mProgPbr, "uModel"), 1, GL_FALSE, ident);
-    glUniform1i(glGetUniformLocation(mProgPbr, "uUseInstancing"), 0);
-    glUniform1f(glGetUniformLocation(mProgPbr, "uWindStrength"), 0.0f);
-    glUniform1f(glGetUniformLocation(mProgPbr, "uWindFreq"), 1.6f);
+    glUniformMatrix4fv(mLocPbrModel, 1, GL_FALSE, ident);
+    glUniform1f(mLocPbrWindFreq, 1.6f);
 
     auto drawModel = [&](const LoadedGlbModel& mdl, uint32_t instCount, uint32_t flags) {
-        glUniform1i(glGetUniformLocation(mProgPbr, "uUseInstancing"), instCount > 0 ? 1 : 0);
-        glUniform1f(glGetUniformLocation(mProgPbr, "uWindStrength"), (flags & 1u) ? 1.8f : 0.0f);
-        glUniform1f(glGetUniformLocation(mProgPbr, "uSssStrength"), (flags & 8u) ? 0.55f : 0.0f);
+        glUniform1i(mLocPbrUseInst, instCount > 0 ? 1 : 0);
+        glUniform1f(mLocPbrWindStr, (flags & 1u) ? 1.8f : 0.0f);
+        glUniform1f(mLocPbrSss, (flags & 8u) ? 0.55f : 0.0f);
         for (const auto& p : mdl.primitives) {
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, p.albedoTex);
             glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, p.normalTex);
             glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, p.ormTex);
-            glUniform4fv(glGetUniformLocation(mProgPbr, "uBaseColorFactor"), 1, p.baseColor);
-            glUniform1f(glGetUniformLocation(mProgPbr, "uRoughnessMin"), p.roughnessMin);
-            glUniform1f(glGetUniformLocation(mProgPbr, "uMetallicFactor"), p.metallic);
-            glUniform1f(glGetUniformLocation(mProgPbr, "uAlphaCutoff"), p.alphaCutoff);
-            glUniform1f(glGetUniformLocation(mProgPbr, "uMossBlendStrength"), (flags & 1u) ? 0.0f : p.mossStrength);
-            glUniform3fv(glGetUniformLocation(mProgPbr, "uEmissiveFactor"), 1, p.emissive);
+            glUniform4fv(mLocPbrBaseCol, 1, p.baseColor);
+            glUniform1f(mLocPbrRoughMin, p.roughnessMin);
+            glUniform1f(mLocPbrMetal, p.metallic);
+            glUniform1f(mLocPbrAlphaCut, p.alphaCutoff);
+            glUniform1f(mLocPbrMossStr, (flags & 1u) ? 0.0f : p.mossStrength);
+            glUniform3fv(mLocPbrEmissive, 1, p.emissive);
             glBindVertexArray(p.vao);
             if (instCount > 0) {
                 glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(p.indexCount), GL_UNSIGNED_INT, nullptr,
@@ -718,30 +1147,26 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken&, const OverhaulF
         }
     };
 
-    if (!mRoomModel.primitives.empty()) {
-        drawModel(mRoomModel, 0, 0);
-    }
-    for (const auto& b : mInstBatches) {
-        drawModel(b.model, b.count, b.flags);
-    }
+    if (!mRoomModel.primitives.empty()) drawModel(mRoomModel, 0, 0);
+    for (const auto& b : mInstBatches) drawModel(b.model, b.count, b.flags);
 
-    // Floating geometric green/gold forest spores (matching callouts/ Demo_Kankyo)
+    // 4. Multi-variant glowing yellow-green forest wisp-critters (callouts/)
     if (mProgSpores && mSporeVao && mSporeCount > 0) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
         glDepthMask(GL_FALSE);
         glUseProgram(mProgSpores);
-        glUniformMatrix4fv(glGetUniformLocation(mProgSpores, "uViewProj"), 1, GL_FALSE, frame.modelview_proj);
-        glUniform3f(glGetUniformLocation(mProgSpores, "uCamRight"), 1.0f, 0.0f, 0.0f);
-        glUniform3f(glGetUniformLocation(mProgSpores, "uCamUp"), 0.0f, 1.0f, 0.0f);
-        glUniform1f(glGetUniformLocation(mProgSpores, "uTimeSec"), mTimeSec);
+        glUniformMatrix4fv(mLocSporeVP, 1, GL_FALSE, frame.modelview_proj);
+        glUniform3f(mLocSporeRight, 1.0f, 0.0f, 0.0f);
+        glUniform3f(mLocSporeUp, 0.0f, 1.0f, 0.0f);
+        glUniform1f(mLocSporeTime, mTimeSec);
         glBindVertexArray(mSporeVao);
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(mSporeCount));
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
 
-    if (mHasTimerQuery && mQueryWorld[mQueryIdx]) {
+    if (mHasTimerQuery && mProfilerEnabled && mQueryWorld[mQueryIdx]) {
         gEndQueryEXT(kGL_TIME_ELAPSED_EXT);
     }
 
@@ -757,11 +1182,18 @@ void OverhaulRenderer::OnPreHudResolve(const OverhaulFrameInfo& frame) {
 #else
     if (!mEnabled || !mRenderedThisFrame || !mProgResolve || !mHdrFbo) return;
 
-    if (mHasTimerQuery && mQueryPost[mQueryIdx]) {
+    if (mHasTimerQuery && mProfilerEnabled && mQueryPost[mQueryIdx]) {
         gBeginQueryEXT(kGL_TIME_ELAPSED_EXT, mQueryPost[mQueryIdx]);
     }
 
-    // 6-mip Karis bloom downsample
+    // 1. Half-res GTAO (capped <= 960x680)
+    RenderGtaoPass(1);
+    // 2. Quarter-res Hillaire Sky + Bayer volumetric clouds (capped <= 480x340)
+    RenderSkyPass(mLastInvVP, mLastCamPos, mLastSunDir, mLastSunCol, mLastFixedTod);
+    // 3. Quarter-res Volumetric Fog + subtle diagonal canopy god rays (capped <= 480x340)
+    RenderVolFogPass(mLastInvVP, mLastCamPos, mLastSunDir, mLastSunCol);
+
+    // 4. 6-mip Karis bloom downsample/upsample (mip 0 capped <= 960x680)
     if (mProgBloomDown && mProgBloomUp) {
         glDisable(GL_DEPTH_TEST);
         glBindVertexArray(mEmptyVao);
@@ -769,64 +1201,85 @@ void OverhaulRenderer::OnPreHudResolve(const OverhaulFrameInfo& frame) {
         uint32_t sw = mFbW, sh = mFbH;
         uint32_t src = mHdrColorTex;
         for (int i = 0; i < 6; i++) {
-            uint32_t dw = std::max(1u, sw / 2), dh = std::max(1u, sh / 2);
             glBindFramebuffer(GL_FRAMEBUFFER, mBloomFbo[i]);
-            glViewport(0, 0, static_cast<GLsizei>(dw), static_cast<GLsizei>(dh));
+            glViewport(0, 0, static_cast<GLsizei>(mBloomW[i]), static_cast<GLsizei>(mBloomH[i]));
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, src);
-            glUniform1i(glGetUniformLocation(mProgBloomDown, "uSrcTex"), 0);
-            glUniform2f(glGetUniformLocation(mProgBloomDown, "uTexelSize"), 1.0f / sw, 1.0f / sh);
-            glUniform1i(glGetUniformLocation(mProgBloomDown, "uFirstMip"), i == 0 ? 1 : 0);
+            glUniform1i(mLocBdSrc, 0);
+            glUniform2f(mLocBdTexel, 1.0f / sw, 1.0f / sh);
+            glUniform1i(mLocBdFirst, i == 0 ? 1 : 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             src = mBloomTex[i];
-            sw = dw; sh = dh;
+            sw = mBloomW[i]; sh = mBloomH[i];
         }
         glUseProgram(mProgBloomUp);
         glEnable(GL_BLEND);
         glBlendFunc(GL_ONE, GL_ONE);
         for (int i = 4; i >= 0; i--) {
-            uint32_t dw = std::max(1u, mFbW >> (i + 1)), dh = std::max(1u, mFbH >> (i + 1));
             glBindFramebuffer(GL_FRAMEBUFFER, mBloomFbo[i]);
-            glViewport(0, 0, static_cast<GLsizei>(dw), static_cast<GLsizei>(dh));
+            glViewport(0, 0, static_cast<GLsizei>(mBloomW[i]), static_cast<GLsizei>(mBloomH[i]));
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, mBloomTex[i + 1]);
-            glUniform1i(glGetUniformLocation(mProgBloomUp, "uSrcTex"), 0);
-            glUniform2f(glGetUniformLocation(mProgBloomUp, "uTexelSize"), 1.0f / std::max(1u, dw / 2), 1.0f / std::max(1u, dh / 2));
-            glUniform1f(glGetUniformLocation(mProgBloomUp, "uRadius"), 1.0f);
+            glUniform1i(mLocBuSrc, 0);
+            glUniform2f(mLocBuTexel, 1.0f / mBloomW[i + 1], 1.0f / mBloomH[i + 1]);
+            glUniform1f(mLocBuRadius, 1.0f);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
         glDisable(GL_BLEND);
     }
 
-    // Minimal algebraic AgX + 32^3 LUT + blue-noise dither -> active host FBO (strictly before HUD + ImGui!)
+    // 5. Composite Sky + VolFog/GodRays + Bloom -> AgX -> 32^3 LUT -> dither (strictly before HUD/ImGui!)
     glBindFramebuffer(GL_FRAMEBUFFER, frame.fb_fbo);
     glViewport(0, 0, static_cast<GLsizei>(frame.fb_width ? frame.fb_width : mFbW),
                static_cast<GLsizei>(frame.fb_height ? frame.fb_height : mFbH));
     glDisable(GL_DEPTH_TEST);
     glUseProgram(mProgResolve);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, mHdrColorTex);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, mBloomTex[0]);
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_3D, mTexLut3D ? mTexLut3D : mTexErosion3D);
-    glUniform1i(glGetUniformLocation(mProgResolve, "uHdrColor"), 0);
-    glUniform1i(glGetUniformLocation(mProgResolve, "uBloomTex"), 1);
-    glUniform1i(glGetUniformLocation(mProgResolve, "uLut3D"), 2);
-    glUniform1f(glGetUniformLocation(mProgResolve, "uExposure"), 1.0f);
-    glUniform1f(glGetUniformLocation(mProgResolve, "uBloomStrength"), 0.22f);
-    glUniform1f(glGetUniformLocation(mProgResolve, "uLutStrength"), mTexLut3D ? 0.85f : 0.0f);
-    glUniform1f(glGetUniformLocation(mProgResolve, "uTimeSec"), mTimeSec);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, mHdrDepthTex);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, mSkyTex);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, mVolFogTex);
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, mBloomTex[0]);
+    glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_3D, mTexLut3D ? mTexLut3D : mTexErosion3D);
+    glUniform1i(mLocResHdr, 0);
+    glUniform1i(mLocResDepth, 1);
+    glUniform1i(mLocResSky, 2);
+    glUniform1i(mLocResVf, 3);
+    glUniform1i(mLocResBloom, 4);
+    glUniform1i(mLocResLut, 5);
+    glUniform1f(mLocResExp, 1.0f);
+    glUniform1f(mLocResBloomStr, 0.22f);
+    glUniform1f(mLocResLutStr, mTexLut3D ? 0.85f : 0.0f);
+    glUniform1f(mLocResSkyBlend, mSkyValid ? 1.0f : 0.0f);
+    glUniform1f(mLocResVfBlend, mVolFogValid ? 0.65f : 0.0f);
+    glUniform1f(mLocResTime, mTimeSec);
     glBindVertexArray(mEmptyVao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
 
-    if (mHasTimerQuery && mQueryPost[mQueryIdx]) {
+    if (mHasTimerQuery && mProfilerEnabled && mQueryPost[mQueryIdx]) {
         gEndQueryEXT(kGL_TIME_ELAPSED_EXT);
+        mQueryIssued[mQueryIdx] = true;
+    }
+
+    if (!mLoggedActivePipeline) {
+        mLoggedActivePipeline = true;
+        char msg[256];
+        std::snprintf(msg, sizeof(msg),
+                      "ACTIVE PIPELINE scene=0x%02X room=%d: shadow=%d gtao=%d(%ux%u) sky=%d volfog=%d(%ux%u) bloom=%ux%u wisps=%u water=%s",
+                      static_cast<unsigned>(frame.scene_id & 0xFF), frame.room_num,
+                      mShadowValid ? 1 : 0, mGtaoValid ? 1 : 0, mGtaoW, mGtaoH,
+                      mSkyValid ? 1 : 0, mVolFogValid ? 1 : 0, mVolW, mVolH,
+                      mBloomW[0], mBloomH[0], mSporeCount, mProgWater ? "ready" : "off");
+        Log(OVERHAUL_LOG_INFO, msg);
     }
 #endif
 }
 
 void OverhaulRenderer::OnPresentFrame() {
-    mQueryIdx = 1 - mQueryIdx;
+    if (mRenderedThisFrame && mProfilerEnabled) {
+        mQueryIdx = (mQueryIdx + 1) % kQueryRing;
+    }
 }
 
 } // namespace overhaul
