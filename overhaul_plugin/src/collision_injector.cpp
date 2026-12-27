@@ -39,7 +39,7 @@ struct N64SurfaceType {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(MmcdHeader) == 32, "MmcdHeader must be 32 bytes");
+static_assert(sizeof(MmcdHeader) == 36, "MmcdHeader must be 36 bytes");
 static_assert(sizeof(N64Vec3s) == 6, "N64Vec3s must be 6 bytes");
 static_assert(sizeof(N64CollisionPoly) == 16, "N64CollisionPoly must be 16 bytes");
 static_assert(sizeof(N64SurfaceType) == 8, "N64SurfaceType must be 8 bytes");
