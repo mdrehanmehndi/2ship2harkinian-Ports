@@ -6,6 +6,7 @@
 #include "global.h"
 #include "2s2h/BenGui/HudEditor.h"
 #include "2s2h/GameInteractor/GameInteractor.h"
+#include <overhaul/OverhaulHostBridge.h>
 
 #include "objects/gameplay_keep/gameplay_keep.h"
 
@@ -2488,6 +2489,21 @@ s32 Player_OverrideLimbDrawGameplayCommon(PlayState* play, s32 limbIndex, Gfx** 
                                           Actor* thisx) {
     s32 pad;
     Player* player = (Player*)thisx;
+
+    if (player->transformation == PLAYER_FORM_HUMAN) {
+        OverhaulHeroLimbEvent ohEv = { 0 };
+        ohEv.struct_size = sizeof(ohEv);
+        ohEv.hero_kind = OVERHAUL_HERO_YOUNG_LINK;
+        ohEv.actor_id = player->actor.id;
+        ohEv.limb_index = limbIndex;
+        ohEv.hand_type = (player->leftHandType << 8) | (player->rightHandType & 0xFF);
+        ohEv.mask_state = player->currentMask;
+        ohEv.alpha = 255;
+        if (OverhaulHost_OnHeroLimbEvent(&ohEv)) {
+            *dList = NULL;
+            return false;
+        }
+    }
 
     if (limbIndex == PLAYER_LIMB_ROOT) {
         sPlayerLeftHandType = player->leftHandType;

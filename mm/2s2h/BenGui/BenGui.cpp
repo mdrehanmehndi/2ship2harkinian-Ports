@@ -37,6 +37,7 @@
 #include "DeveloperTools/EventLog.h"
 #include "DeveloperTools/DLViewer.h"
 #include "DeveloperTools/MessageViewer.h"
+#include "OverhaulWindow.h"
 
 namespace BenGui {
 // MARK: - Delegates
@@ -54,6 +55,7 @@ std::shared_ptr<HudEditorWindow> mHudEditorWindow;
 std::shared_ptr<CosmeticEditorWindow> mCosmeticEditorWindow;
 std::shared_ptr<ActorViewerWindow> mActorViewerWindow;
 std::shared_ptr<CollisionViewerWindow> mCollisionViewerWindow;
+std::shared_ptr<OverhaulWindow> mOverhaulWindow;
 std::shared_ptr<EventLogWindow> mEventLogWindow;
 std::shared_ptr<DLViewerWindow> mDLViewerWindow;
 std::shared_ptr<MessageViewerWindow> mMessageViewerWindow;
@@ -138,6 +140,10 @@ void SetupGuiElements() {
         std::make_shared<CollisionViewerWindow>("gWindows.CollisionViewer", "Collision Viewer", ImVec2(390, 475));
     gui->AddGuiWindow(mCollisionViewerWindow);
 
+    mOverhaulWindow =
+        std::make_shared<OverhaulWindow>("gWindows.MMOverhaul", "MM Overhaul", ImVec2(460, 320));
+    gui->AddGuiWindow(mOverhaulWindow);
+
     mEventLogWindow = std::make_shared<EventLogWindow>("gWindows.EventLog", "Event Log", ImVec2(520, 600));
     gui->AddGuiWindow(mEventLogWindow);
 
@@ -201,6 +207,7 @@ void Destroy() {
     mGfxDebuggerWindow = nullptr;
     mInputEditorWindow = nullptr;
     mCollisionViewerWindow = nullptr;
+    mOverhaulWindow = nullptr;
     mEventLogWindow = nullptr;
     mNotificationWindow = nullptr;
     mRandoCheckTrackerWindow = nullptr;

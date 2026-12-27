@@ -1,7 +1,7 @@
 [submodule "libultraship"]
 	path = libultraship
-	url = https://github.com/linkzenic/libultraship.git
-	branch = apple-mobile-integration
+	url = https://github.com/mdrehanmehndi/libultraship.git
+	branch = overhaul-ports-10
 [submodule "OTRExporter"]
 	path = OTRExporter
 	url = https://github.com/Jameriquiah/OTRExporter.git

@@ -3,6 +3,7 @@
 #include "debug.h"
 
 #include <libultraship/bridge/gfxbridge.h>
+#include <overhaul/OverhaulHostBridge.h>
 
 void Room_Noop(PlayState* play, Room* room, Input* input, s32 arg3) {
 }
@@ -652,6 +653,15 @@ RoomDrawHandler sRoomDrawHandlers[] = {
 
 void Room_Draw(PlayState* play, Room* room, u32 flags) {
     if (room->segment != NULL) {
+        OverhaulHost_SetActiveScene(play->sceneId, room->num);
+        if (OverhaulHost_ShouldReplaceRoom(play->sceneId, room->num)) {
+            OPEN_DISPS(play->state.gfxCtx);
+            if (flags & ROOM_DRAW_OPA) {
+                gSPOverhaulToken(POLY_OPA_DISP++, OVERHAUL_TOK_ROOM_DRAW, (u16)play->sceneId, (u32)(room->num & 0xFF));
+            }
+            CLOSE_DISPS(play->state.gfxCtx);
+            return;
+        }
         gSegments[3] = OS_K0_TO_PHYSICAL(room->segment);
         sRoomDrawHandlers[room->roomShape->base.type](play, room, flags);
     }

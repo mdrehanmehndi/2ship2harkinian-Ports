@@ -1,6 +1,7 @@
 #include "global.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 #include "GameInteractor/GameInteractor.h"
+#include <overhaul/OverhaulHostBridge.h>
 
 /**
  * Spawn an object file of a specified ID that will persist through room changes.
@@ -218,6 +219,44 @@ void Scene_CommandCollisionHeader(PlayState* play, SceneCmd* cmd) {
 
     if (colHeader->waterBoxes != NULL) {
         colHeader->waterBoxes = Lib_SegmentedToVirtual(colHeader->waterBoxes);
+    }
+
+    {
+        static CollisionHeader sOverhaulPatchedColHeader;
+        OverhaulCollisionHeader vanillaOh = { 0 };
+        OverhaulCollisionHeader patchedOh = { 0 };
+        vanillaOh.struct_size = sizeof(vanillaOh);
+        vanillaOh.min_bounds.x = colHeader->minBounds.x;
+        vanillaOh.min_bounds.y = colHeader->minBounds.y;
+        vanillaOh.min_bounds.z = colHeader->minBounds.z;
+        vanillaOh.max_bounds.x = colHeader->maxBounds.x;
+        vanillaOh.max_bounds.y = colHeader->maxBounds.y;
+        vanillaOh.max_bounds.z = colHeader->maxBounds.z;
+        vanillaOh.num_vertices = colHeader->numVertices;
+        vanillaOh.num_polygons = colHeader->numPolygons;
+        vanillaOh.vtx_list = colHeader->vtxList;
+        vanillaOh.poly_list = colHeader->polyList;
+        vanillaOh.surface_type_list = colHeader->surfaceTypeList;
+        vanillaOh.bg_cam_list = colHeader->bgCamList;
+        vanillaOh.num_water_boxes = colHeader->numWaterBoxes;
+        vanillaOh.water_boxes = colHeader->waterBoxes;
+        if (OverhaulHost_RequestCollisionHeader(play->sceneId, &vanillaOh, &patchedOh)) {
+            sOverhaulPatchedColHeader.minBounds.x = patchedOh.min_bounds.x;
+            sOverhaulPatchedColHeader.minBounds.y = patchedOh.min_bounds.y;
+            sOverhaulPatchedColHeader.minBounds.z = patchedOh.min_bounds.z;
+            sOverhaulPatchedColHeader.maxBounds.x = patchedOh.max_bounds.x;
+            sOverhaulPatchedColHeader.maxBounds.y = patchedOh.max_bounds.y;
+            sOverhaulPatchedColHeader.maxBounds.z = patchedOh.max_bounds.z;
+            sOverhaulPatchedColHeader.numVertices = patchedOh.num_vertices;
+            sOverhaulPatchedColHeader.vtxList = (Vec3s*)patchedOh.vtx_list;
+            sOverhaulPatchedColHeader.numPolygons = patchedOh.num_polygons;
+            sOverhaulPatchedColHeader.polyList = (CollisionPoly*)patchedOh.poly_list;
+            sOverhaulPatchedColHeader.surfaceTypeList = (SurfaceType*)patchedOh.surface_type_list;
+            sOverhaulPatchedColHeader.bgCamList = (BgCamInfo*)patchedOh.bg_cam_list;
+            sOverhaulPatchedColHeader.numWaterBoxes = patchedOh.num_water_boxes;
+            sOverhaulPatchedColHeader.waterBoxes = (WaterBox*)patchedOh.water_boxes;
+            colHeader = &sOverhaulPatchedColHeader;
+        }
     }
 
     BgCheck_Allocate(&play->colCtx, play, colHeader);

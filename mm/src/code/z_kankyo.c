@@ -2,6 +2,7 @@
 #include "z64light.h"
 #include "z64math.h"
 #include <libultraship/bridge/consolevariablebridge.h>
+#include <overhaul/OverhaulHostBridge.h>
 
 typedef enum {
     /* 0x00 */ LIGHTNING_BOLT_START,
@@ -1617,6 +1618,39 @@ void Environment_UpdateLights(PlayState* play, EnvironmentContext* envCtx, Light
     if ((envCtx->dirLight2.params.dir.x == 0) && (envCtx->dirLight2.params.dir.y == 0) &&
         (envCtx->dirLight2.params.dir.z == 0)) {
         envCtx->dirLight2.params.dir.x = 1;
+    }
+
+    {
+        OverhaulEnvState ohEnv = { 0 };
+        ohEnv.struct_size = sizeof(ohEnv);
+        ohEnv.scene_id = play->sceneId;
+        ohEnv.room_num = play->roomCtx.curRoom.num;
+        ohEnv.day = gSaveContext.save.day;
+        ohEnv.time_u16 = gSaveContext.save.time;
+        ohEnv.time_speed_offset = (s16)gSaveContext.save.timeSpeedOffset;
+        ohEnv.time_fp32 = (f32)gSaveContext.save.time / 65536.0f;
+        ohEnv.is_upside_down = Environment_IsSceneUpsideDown(play);
+        ohEnv.dir_light1[0] = (f32)envCtx->dirLight1.params.dir.x;
+        ohEnv.dir_light1[1] = (f32)envCtx->dirLight1.params.dir.y;
+        ohEnv.dir_light1[2] = (f32)envCtx->dirLight1.params.dir.z;
+        ohEnv.dir_light1_color[0] = (f32)envCtx->dirLight1.params.color[0] / 255.0f;
+        ohEnv.dir_light1_color[1] = (f32)envCtx->dirLight1.params.color[1] / 255.0f;
+        ohEnv.dir_light1_color[2] = (f32)envCtx->dirLight1.params.color[2] / 255.0f;
+        ohEnv.dir_light2[0] = (f32)envCtx->dirLight2.params.dir.x;
+        ohEnv.dir_light2[1] = (f32)envCtx->dirLight2.params.dir.y;
+        ohEnv.dir_light2[2] = (f32)envCtx->dirLight2.params.dir.z;
+        ohEnv.dir_light2_color[0] = (f32)envCtx->dirLight2.params.color[0] / 255.0f;
+        ohEnv.dir_light2_color[1] = (f32)envCtx->dirLight2.params.color[1] / 255.0f;
+        ohEnv.dir_light2_color[2] = (f32)envCtx->dirLight2.params.color[2] / 255.0f;
+        ohEnv.ambient_color[0] = (f32)lightCtx->ambientColor[0] / 255.0f;
+        ohEnv.ambient_color[1] = (f32)lightCtx->ambientColor[1] / 255.0f;
+        ohEnv.ambient_color[2] = (f32)lightCtx->ambientColor[2] / 255.0f;
+        ohEnv.fog_color[0] = (f32)lightCtx->fogColor[0] / 255.0f;
+        ohEnv.fog_color[1] = (f32)lightCtx->fogColor[1] / 255.0f;
+        ohEnv.fog_color[2] = (f32)lightCtx->fogColor[2] / 255.0f;
+        ohEnv.fog_near = lightCtx->fogNear;
+        ohEnv.z_far = lightCtx->zFar;
+        OverhaulHost_OnEnvUpdate(&ohEnv);
     }
 }
 

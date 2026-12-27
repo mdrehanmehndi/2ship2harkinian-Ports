@@ -12,6 +12,7 @@
 #include "objects/object_stk2/object_stk2.h"
 #include "objects/object_stk3/object_stk3.h"
 #include "2s2h/GameInteractor/GameInteractor.h"
+#include <overhaul/OverhaulHostBridge.h>
 
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED | ACTOR_FLAG_UPDATE_DURING_OCARINA)
 
@@ -1887,6 +1888,25 @@ void DmStk_Update(Actor* thisx, PlayState* play) {
 
 s32 DmStk_OverrideLimbDrawOpa(PlayState* play, s32 limbIndex, Gfx** dList, Vec3f* pos, Vec3s* rot, Actor* thisx) {
     DmStk* this = (DmStk*)thisx;
+
+    {
+        OverhaulHeroLimbEvent ohEv = { 0 };
+        ohEv.struct_size = sizeof(ohEv);
+        ohEv.hero_kind = OVERHAUL_HERO_SKULL_KID;
+        ohEv.actor_id = this->actor.id; /* ACTOR_DM_STK (0x0191) */
+        ohEv.limb_index = limbIndex;    /* 17 (0x11) == SKULL_KID_LIMB_HEAD */
+        ohEv.hand_type = this->handType;
+        ohEv.mask_state = (limbIndex == SKULL_KID_LIMB_HEAD ||
+                           this->handType == SK_HAND_TYPE_HOLDING_MAJORAS_MASK ||
+                           this->handType == SK_HAND_TYPE_HOLDING_MAJORAS_MASK_AND_FLUTE)
+                              ? 1
+                              : 0;
+        ohEv.alpha = this->alpha;
+        if (OverhaulHost_OnHeroLimbEvent(&ohEv)) {
+            *dList = NULL;
+            return false;
+        }
+    }
 
     if (limbIndex == SKULL_KID_LIMB_RIGHT_HAND) {
         if ((this->handType == SK_HAND_TYPE_HOLDING_LINK_MASK_AND_FLUTE) ||

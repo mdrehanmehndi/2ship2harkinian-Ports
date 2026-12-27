@@ -4,6 +4,7 @@
 #include "z64vismono.h"
 #include "z64visfbuf.h"
 #include <libultraship/bridge/consolevariablebridge.h>
+#include <overhaul/OverhaulHostBridge.h>
 
 // Variables are put before most headers as a hacky way to bypass bss reordering
 s16 sTransitionFillTimer;
@@ -480,6 +481,7 @@ void Play_Destroy(GameState* thisx) {
     ZeldaArena_Cleanup();
 
     GameInteractor_ExecuteOnPlayDestroy();
+    OverhaulHost_ReleaseSceneCollision(this->sceneId);
 
     // #region 2S2H [General] Making gPlayState available
     gPlayState = NULL;
@@ -1544,6 +1546,8 @@ void Play_DrawMain(PlayState* this) {
             // Draw Enhancements that need to be placed in the world. This happens before the PostWorldDraw
             // so that they aren't drawn when the pause menu is up (e.g. collision viewer, actor name tags)
             GameInteractor_ExecuteOnPlayDrawWorldEnd();
+            gSPOverhaulToken(OVERLAY_DISP++, OVERHAUL_TOK_PRE_HUD_RESOLVE, (u16)this->sceneId,
+                             (u32)(this->roomCtx.curRoom.num & 0xFF));
 
         PostWorldDraw:
             if (1) {

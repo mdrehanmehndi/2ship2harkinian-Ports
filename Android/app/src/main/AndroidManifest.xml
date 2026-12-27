@@ -5,8 +5,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     android:installLocation="auto">
 
-    <!-- OpenGL ES 3.0 -->
-    <uses-feature android:glEsVersion="0x00030000"/>
+    <!-- OpenGL ES 3.20 (with safe fallback to 3.0 in gfx_sdl2.cpp) -->
+    <uses-feature android:glEsVersion="0x00030002"/>
 
     <!-- Touchscreen support -->
     <uses-feature

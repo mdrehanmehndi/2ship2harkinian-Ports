@@ -125,9 +125,11 @@ public class MainActivity extends SDLActivity{
         super.loadLibraries();
         nativeInstallCrashReporter(AndroidCrashReporter.getNativeReportFile().getAbsolutePath(),
                 BuildConfig.VERSION_NAME);
+        nativeSetOverhaulPaths(getCodeCacheDir().getAbsolutePath(), "/sdcard/Download/mm_overhaul");
     }
 
     private native void nativeInstallCrashReporter(String reportPath, String versionName);
+    private native void nativeSetOverhaulPaths(String codeCacheDir, String overhaulRootDir);
     private native void nativeTestCrashReporter();
 
     @Override

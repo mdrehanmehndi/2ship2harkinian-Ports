@@ -2877,6 +2877,13 @@ void BenMenu::AddDevTools() {
         .Options(ButtonOptions().Tooltip("Makes collision visible on screen.").Size(Sizes::Inline))
         .WindowName("Collision Viewer");
 
+    path = { "Dev Tools", "MM Overhaul", SECTION_COLUMN_1 };
+    AddSidebarEntry("Dev Tools", "MM Overhaul", 1);
+    AddWidget(path, "Popout MM Overhaul", WIDGET_WINDOW_BUTTON)
+        .CVar("gWindows.MMOverhaul")
+        .Options(ButtonOptions().Tooltip("Shows MM Overhaul plugin status, GLES info, and hotfix controls.").Size(Sizes::Inline))
+        .WindowName("MM Overhaul");
+
     path = { "Dev Tools", "Stats", SECTION_COLUMN_1 };
     AddSidebarEntry("Dev Tools", "Stats", 1);
     AddWidget(path, "Popout Stats", WIDGET_WINDOW_BUTTON)
