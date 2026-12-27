@@ -9,14 +9,19 @@ set(ABI_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libultraship/include/overhau
 
 add_library(mm_overhaul SHARED
     src/plugin_main.cpp
+    src/collision_injector.cpp
+    src/asset_loaders.cpp
+    src/renderer.cpp
 )
 
 target_include_directories(mm_overhaul PRIVATE
     "${ABI_INCLUDE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 
 target_compile_options(mm_overhaul PRIVATE
-    -Wall -Wextra -fvisibility=hidden -fno-rtti -fno-exceptions
+    -Wall -Wextra -Wno-unused-function -fvisibility=hidden -fno-rtti -fno-exceptions
 )
 
 if(ANDROID)
