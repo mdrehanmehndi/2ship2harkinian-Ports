@@ -981,7 +981,8 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken& token, const Ove
 #if !defined(__ANDROID__)
     (void)token; (void)frame;
 #else
-    if (!mEnabled || !IsRoomActive(frame.scene_id, token.room_num)) return;
+    const int32_t roomNum = static_cast<int32_t>(token.arg1 & 0xFFu);
+    if (!mEnabled || !IsRoomActive(frame.scene_id, roomNum)) return;
     if (!mGlReady && !mShaderAttempted) InitGL();
     if (!mGlReady || !mProgPbr) return;
     EnsureZoneLoaded(frame.scene_id);
