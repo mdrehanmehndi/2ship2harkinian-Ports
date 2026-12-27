@@ -29,6 +29,10 @@ class OverhaulRenderer {
     // Zero-IO O(1) lookups (cached from overhaul_manifest.json — NEVER touches /sdcard/ per frame!)
     bool IsZoneConfigured(int32_t sceneId) const;
     bool IsRoomActive(int32_t sceneId, int32_t roomNum) const;
+    bool ShouldStripLighting(int32_t sceneId, int32_t roomNum) const;
+    bool ShouldStripFog(int32_t sceneId, int32_t roomNum) const;
+    bool ShouldStripShade(int32_t sceneId, int32_t roomNum) const;
+    bool ShouldRunHdrOverlay(int32_t sceneId, int32_t roomNum) const;
     void EnsureZoneLoaded(int32_t sceneId);
 
     uint32_t GetShaderReloadCount() const { return mShaderReloadCount; }
@@ -70,6 +74,11 @@ class OverhaulRenderer {
     bool mManifestLoaded = false;
     bool mActiveZone[256] = {};
     uint32_t mRoomMask[256] = {};
+    bool mReplaceRoomFlag[256] = {};
+    bool mStripLightingFlag[256] = {};
+    bool mStripFogFlag[256] = {};
+    bool mStripShadeFlag[256] = {};
+    bool mHdrOverlayFlag[256] = {};
     bool mFixedTimeOfDay[256] = {};
 
     bool mGlReady = false;

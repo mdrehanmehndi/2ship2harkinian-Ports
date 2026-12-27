@@ -13,11 +13,11 @@ overhaul::OverhaulRenderer gRenderer;
 
 OverhaulConfig gConfig = {
     sizeof(OverhaulConfig),
-    1, /* enabled: ON strictly for manifest-listed active scene/rooms (zero overhead elsewhere!) */
-    1, /* strip_lighting */
-    1, /* strip_fog */
-    1, /* strip_shade */
-    1, /* hdr_enabled */
+    1, /* enabled: honors overhaul_manifest.json per-scene flags (ALL false right now = 100% safe vanilla!) */
+    0, /* strip_lighting: controlled by overhaul_manifest.json */
+    0, /* strip_fog: controlled by overhaul_manifest.json */
+    0, /* strip_shade: controlled by overhaul_manifest.json */
+    0, /* hdr_enabled: controlled by overhaul_manifest.json */
     0, /* safe_disabled */
     0, /* quality_preset: 0=30fps quality */
     0, /* debug_flags */
@@ -106,19 +106,20 @@ void PluginSafeDisable() {
 }
 
 // HOT O(1) array/bitmask lookups — ZERO /sdcard/ fopen() calls during boot, menus, or N64 display list replay!
+// Respects explicit per-scene manifest flags so vanilla actors (Link, Epona, Skull Kid) NEVER break!
 int PluginShouldStripLighting() {
-    return (gConfig.enabled && !gConfig.safe_disabled && gConfig.strip_lighting &&
-            gRenderer.IsRoomActive(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
+    return (gConfig.enabled && !gConfig.safe_disabled &&
+            gRenderer.ShouldStripLighting(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
 }
 
 int PluginShouldStripFog() {
-    return (gConfig.enabled && !gConfig.safe_disabled && gConfig.strip_fog &&
-            gRenderer.IsRoomActive(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
+    return (gConfig.enabled && !gConfig.safe_disabled &&
+            gRenderer.ShouldStripFog(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
 }
 
 int PluginShouldStripShade() {
-    return (gConfig.enabled && !gConfig.safe_disabled && gConfig.strip_shade &&
-            gRenderer.IsRoomActive(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
+    return (gConfig.enabled && !gConfig.safe_disabled &&
+            gRenderer.ShouldStripShade(static_cast<int32_t>(gStats.active_scene_id), gStats.active_room_num)) ? 1 : 0;
 }
 
 int PluginShouldReplaceRoom(int32_t sceneId, int32_t roomNum) {

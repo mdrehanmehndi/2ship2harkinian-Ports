@@ -213,19 +213,32 @@ void OverhaulRenderer::SetHost(const OverhaulHostAPI* host) {
 void OverhaulRenderer::LoadManifest() {
     std::memset(mActiveZone, 0, sizeof(mActiveZone));
     std::memset(mRoomMask, 0, sizeof(mRoomMask));
+    std::memset(mReplaceRoomFlag, 0, sizeof(mReplaceRoomFlag));
+    std::memset(mStripLightingFlag, 0, sizeof(mStripLightingFlag));
+    std::memset(mStripFogFlag, 0, sizeof(mStripFogFlag));
+    std::memset(mStripShadeFlag, 0, sizeof(mStripShadeFlag));
+    std::memset(mHdrOverlayFlag, 0, sizeof(mHdrOverlayFlag));
     std::memset(mFixedTimeOfDay, 0, sizeof(mFixedTimeOfDay));
     mManifestLoaded = true;
+
+    auto readBool = [](const std::string& block, const char* key, bool defVal) -> bool {
+        std::string k = std::string("\"") + key + "\"";
+        size_t p = block.find(k);
+        if (p == std::string::npos) return defVal;
+        size_t c = block.find(':', p + k.size());
+        if (c == std::string::npos) return defVal;
+        size_t v = block.find_first_not_of(" \t\r\n", c + 1);
+        if (v == std::string::npos) return defVal;
+        if (block.compare(v, 4, "true") == 0) return true;
+        if (block.compare(v, 5, "false") == 0) return false;
+        return defVal;
+    };
 
     std::string path = mRootDir + "/config/overhaul_manifest.json";
     std::ifstream in(path);
     if (!in.is_open()) {
-        // Fallback: check Scene 0x65 once during init only (never per frame!)
-        if (FileExists(mRootDir + "/zones/0x65/room_overhaul.glb")) {
-            mActiveZone[0x65] = true;
-            mRoomMask[0x65] = 0xFFFFFFFFu;
-            mFixedTimeOfDay[0x65] = true;
-        }
-        Log(OVERHAUL_LOG_WARN, "Manifest missing; checked 0x65 fallback once at init");
+        // Safe default: leave vanilla completely untouched when manifest is absent!
+        Log(OVERHAUL_LOG_WARN, "Manifest missing; staying in safe vanilla passthrough");
         return;
     }
     std::ostringstream ss;
@@ -266,19 +279,29 @@ void OverhaulRenderer::LoadManifest() {
             } else {
                 mask = 0xFFFFFFFFu;
             }
-            bool fixedTod = (block.find("\"fixed_time_of_day\": true") != std::string::npos) ||
-                            (block.find("\"fixed_time_of_day\":true") != std::string::npos);
+            bool fixedTod = readBool(block, "fixed_time_of_day", false);
+            bool repRoom  = readBool(block, "replace_room", false);
+            bool stLight  = readBool(block, "strip_lighting", false);
+            bool stFog    = readBool(block, "strip_fog", false);
+            bool stShade  = readBool(block, "strip_shade", false);
+            bool hdrOv    = readBool(block, "hdr_overlay", false);
+
             char glbPath[512];
             std::snprintf(glbPath, sizeof(glbPath), "%s/zones/0x%02X/room_overhaul.glb", mRootDir.c_str(), sid);
-            if (FileExists(glbPath)) {
-                mActiveZone[sid] = true;
-                mRoomMask[sid] = mask;
-                mFixedTimeOfDay[sid] = fixedTod;
-                char msg[192];
-                std::snprintf(msg, sizeof(msg), "Manifest cached scene 0x%02X: roomMask=0x%08X fixedTod=%d",
-                              sid, mask, fixedTod ? 1 : 0);
-                Log(OVERHAUL_LOG_INFO, msg);
-            }
+            const bool glbExists = FileExists(glbPath);
+            mActiveZone[sid] = glbExists || repRoom || stLight || stFog || stShade || hdrOv;
+            mRoomMask[sid] = mask;
+            mReplaceRoomFlag[sid] = repRoom && glbExists;
+            mStripLightingFlag[sid] = stLight;
+            mStripFogFlag[sid] = stFog;
+            mStripShadeFlag[sid] = stShade;
+            mHdrOverlayFlag[sid] = hdrOv;
+            mFixedTimeOfDay[sid] = fixedTod;
+            char msg[256];
+            std::snprintf(msg, sizeof(msg),
+                          "Manifest cached 0x%02X: mask=0x%08X rep=%d stripL=%d stripF=%d stripS=%d hdr=%d fixedTod=%d",
+                          sid, mask, mReplaceRoomFlag[sid]?1:0, stLight?1:0, stFog?1:0, stShade?1:0, hdrOv?1:0, fixedTod?1:0);
+            Log(OVERHAUL_LOG_INFO, msg);
             pos = end;
         } else {
             pos += 3;
@@ -288,14 +311,34 @@ void OverhaulRenderer::LoadManifest() {
 
 bool OverhaulRenderer::IsZoneConfigured(int32_t sceneId) const {
     if (!mEnabled || sceneId < 0 || sceneId >= 256) return false;
-    return mActiveZone[sceneId];
+    return mActiveZone[sceneId] && mReplaceRoomFlag[sceneId];
 }
 
 bool OverhaulRenderer::IsRoomActive(int32_t sceneId, int32_t roomNum) const {
-    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mActiveZone[sceneId]) return false;
-    if (roomNum < 0) return true; // scene-wide env/resolve before room draw token
+    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mActiveZone[sceneId] || !mReplaceRoomFlag[sceneId]) return false;
+    if (roomNum < 0) return false; // Never treat unknown room as active replacement!
     if (roomNum >= 32) return false;
     return (mRoomMask[sceneId] & (1u << roomNum)) != 0u;
+}
+
+bool OverhaulRenderer::ShouldStripLighting(int32_t sceneId, int32_t roomNum) const {
+    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mStripLightingFlag[sceneId]) return false;
+    return IsRoomActive(sceneId, roomNum);
+}
+
+bool OverhaulRenderer::ShouldStripFog(int32_t sceneId, int32_t roomNum) const {
+    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mStripFogFlag[sceneId]) return false;
+    return IsRoomActive(sceneId, roomNum);
+}
+
+bool OverhaulRenderer::ShouldStripShade(int32_t sceneId, int32_t roomNum) const {
+    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mStripShadeFlag[sceneId]) return false;
+    return IsRoomActive(sceneId, roomNum);
+}
+
+bool OverhaulRenderer::ShouldRunHdrOverlay(int32_t sceneId, int32_t roomNum) const {
+    if (!mEnabled || sceneId < 0 || sceneId >= 256 || !mHdrOverlayFlag[sceneId]) return false;
+    return IsRoomActive(sceneId, roomNum);
 }
 
 void OverhaulRenderer::Log(int level, const char* msg) const {
@@ -982,7 +1025,7 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken& token, const Ove
     (void)token; (void)frame;
 #else
     const int32_t roomNum = static_cast<int32_t>(token.arg1 & 0xFFu);
-    if (!mEnabled || !IsRoomActive(frame.scene_id, roomNum)) return;
+    if (!mEnabled || !ShouldRunHdrOverlay(frame.scene_id, roomNum)) return;
     if (!mGlReady && !mShaderAttempted) InitGL();
     if (!mGlReady || !mProgPbr) return;
     EnsureZoneLoaded(frame.scene_id);
@@ -1181,7 +1224,7 @@ void OverhaulRenderer::OnPreHudResolve(const OverhaulFrameInfo& frame) {
 #if !defined(__ANDROID__)
     (void)frame;
 #else
-    if (!mEnabled || !mRenderedThisFrame || !mProgResolve || !mHdrFbo) return;
+    if (!mEnabled || !mRenderedThisFrame || !ShouldRunHdrOverlay(frame.scene_id, frame.room_num) || !mProgResolve || !mHdrFbo) return;
 
     if (mHasTimerQuery && mProfilerEnabled && mQueryPost[mQueryIdx]) {
         gBeginQueryEXT(kGL_TIME_ELAPSED_EXT, mQueryPost[mQueryIdx]);
