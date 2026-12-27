@@ -599,22 +599,34 @@ void OverhaulRenderer::OnRoomDrawToken(const OverhaulDrawToken&, const OverhaulF
     SetIdentity(fu.cascadeVP[1]);
     fu.cameraPos[3] = mTimeSec;
 
+    // Scene 0x65 (Z2_LOST_WOODS) is locked to ONE constant eerie foggy forest-night mood.
+    // Keep the 3-day sun/cloud progression active ONLY for outdoor Termina/Clock Town scenes.
+    const bool fixedTimeOfDay = (frame.scene_id == 0x65);
     float sx = -0.38f, sy = 0.72f, sz = -0.58f;
     float sl = std::sqrt(sx * sx + sy * sy + sz * sz);
     fu.sunDir[0] = sx / sl; fu.sunDir[1] = sy / sl; fu.sunDir[2] = sz / sl; fu.sunDir[3] = 2.35f;
-    int day = std::max(1, std::min(3, mEnv.day));
-    if (day == 2) {
-        fu.sunColor[0] = 0.95f; fu.sunColor[1] = 0.74f; fu.sunColor[2] = 0.48f;
-    } else if (day == 3) {
-        fu.sunColor[0] = 0.92f; fu.sunColor[1] = 0.42f; fu.sunColor[2] = 0.36f;
+    if (fixedTimeOfDay) {
+        fu.sunColor[0] = 0.44f; fu.sunColor[1] = 0.76f; fu.sunColor[2] = 0.82f;
+        fu.sunColor[3] = 1.0f;
+        fu.skyColor[0] = 0.14f; fu.skyColor[1] = 0.34f; fu.skyColor[2] = 0.40f; fu.skyColor[3] = 1.20f;
+        fu.groundColor[0] = 0.045f; fu.groundColor[1] = 0.085f; fu.groundColor[2] = 0.055f; fu.groundColor[3] = 0.0f;
+        fu.fogUpperColor[0] = 0.029f; fu.fogUpperColor[1] = 0.108f; fu.fogUpperColor[2] = 0.142f; fu.fogUpperColor[3] = 0.052f;
+        fu.fogGroundColor[0] = 0.075f; fu.fogGroundColor[1] = 0.155f; fu.fogGroundColor[2] = 0.165f; fu.fogGroundColor[3] = 0.40f;
     } else {
-        fu.sunColor[0] = 0.46f; fu.sunColor[1] = 0.74f; fu.sunColor[2] = 0.80f;
+        int day = std::max(1, std::min(3, mEnv.day));
+        if (day == 2) {
+            fu.sunColor[0] = 0.95f; fu.sunColor[1] = 0.74f; fu.sunColor[2] = 0.48f;
+        } else if (day == 3) {
+            fu.sunColor[0] = 0.92f; fu.sunColor[1] = 0.42f; fu.sunColor[2] = 0.36f;
+        } else {
+            fu.sunColor[0] = 0.46f; fu.sunColor[1] = 0.74f; fu.sunColor[2] = 0.80f;
+        }
+        fu.sunColor[3] = static_cast<float>(day);
+        fu.skyColor[0] = 0.16f; fu.skyColor[1] = 0.34f; fu.skyColor[2] = 0.40f; fu.skyColor[3] = 1.15f;
+        fu.groundColor[0] = 0.05f; fu.groundColor[1] = 0.08f; fu.groundColor[2] = 0.05f; fu.groundColor[3] = mEnv.time_fp32;
+        fu.fogUpperColor[0] = 0.11f; fu.fogUpperColor[1] = 0.26f; fu.fogUpperColor[2] = 0.32f; fu.fogUpperColor[3] = 0.048f;
+        fu.fogGroundColor[0] = 0.18f; fu.fogGroundColor[1] = 0.30f; fu.fogGroundColor[2] = 0.31f; fu.fogGroundColor[3] = 0.36f;
     }
-    fu.sunColor[3] = static_cast<float>(day);
-    fu.skyColor[0] = 0.16f; fu.skyColor[1] = 0.34f; fu.skyColor[2] = 0.40f; fu.skyColor[3] = 1.15f;
-    fu.groundColor[0] = 0.05f; fu.groundColor[1] = 0.08f; fu.groundColor[2] = 0.05f; fu.groundColor[3] = mEnv.time_fp32;
-    fu.fogUpperColor[0] = 0.11f; fu.fogUpperColor[1] = 0.26f; fu.fogUpperColor[2] = 0.32f; fu.fogUpperColor[3] = 0.048f;
-    fu.fogGroundColor[0] = 0.18f; fu.fogGroundColor[1] = 0.30f; fu.fogGroundColor[2] = 0.31f; fu.fogGroundColor[3] = 0.36f;
     fu.fogParams[0] = 8.5f;  // 0.85 m = 8.5 MM units
     fu.fogParams[1] = 180.0f; // 18 m = 180 MM units
     fu.fogParams[2] = 0.028f;
